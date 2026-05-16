@@ -1,0 +1,151 @@
+###
+# dashboard.http · 仪表盘契约
+#
+# Status: stable(2026-04-11 实装闭环 · curl 33/33 全绿一次过 · M1-015 36/36 + M1-016 42/42 + M1-017 32/32 + M1-019 41/41 全部零回归)
+# Owner: backend
+# Related TASK: TASK-M1-018
+# Last updated: 2026-04-11
+#
+# 说明:
+#   M1-Sprint4 TASK-M1-018「仪表盘」BE 契约。对应原型图 P02。
+#
+#   **范围**(2026-04-11 确认):
+#     - 3 个 REST 端点:kpi / trend / todos
+#     - **不含** WebSocket(`/ws/dashboard` 推迟 M2)
+#     - 前端改用 REST polling(2 秒轮询 kpi 端点)
+#     - M1 MVP:通用仪表盘,不按角色分化(UX-11 推迟 M4)
+#     - UX-05 最近访问(localStorage,fe 内部实现,本契约不涉及)
+#
+#   **数据来源**:全部 SELECT 聚合,不新建表
+#     - kpi / trend / todos 都是对 asset 表 + 未来 script/review 表的聚合
+#     - M2 script/review 表上线后自动有数据,M1 阶段 scriptCount/reviewCount 恒为 0
+#
+#   **租户隔离**:所有 SELECT 自动附 org_id + workspace_id(PermissionInterceptor)
+#
+#   **v3.5 修订 1(D2)约束**:KPI 必须包含「今日采集」+「待评分」
+#
+# 返回格式:统一 Result<T>
+###
+
+@baseUrl = http://localhost:8080
+@token = <paste-token-from-auth-login>
+
+### 1. GET /api/v1/dashboard/kpi · 核心 KPI 卡片数据
+# 权限: `analytics:view`(brainstorming Q3 · V2 seed 已挂给 org_admin/ws_admin/
+#       reviewer/creator · editor/operator 天然被拦截 403001)
+# Query:
+#   scope: "workspace" | "org"  default "workspace"
+#     - workspace:只聚合当前 workspace 数据
+#     - org:聚合整个 org(额外门槛 · 需 org_admin/ws_admin/super_admin,
+#            service 层前置校验 · 其他角色 403001 · super admin 快速路绕过)
+#
+# Response data(6 个 KPI,原型图 P02):
+#   asset:
+#     total:       number   当前范围内 asset 总数(is_deleted = false · V4 schema)
+#     addedToday:  number   今日新增(D2 今日采集)
+#     pendingReview: number 待人工拉片(D2 待评分,review_status = 'not_analyzed')
+#   ai:
+#     totalAnalyzed:  number   analysis_status = 'done' 的 asset 数
+#     p0Count:        number   已完成 P0 的 asset 数(analysis_level 覆盖 · V6 列)
+#     p1Count:        number
+#     p2Count:        number
+#     todayTriggered: number   今日 created_at 落当日的 P1/P2 任务数
+#                              (brainstorming Q2b · ai_parse_task 无 trigger_source,
+#                               M1-019 反转后 P1/P2 只有手动触发,口径等价)
+#   script:         (M2 script 表上线前恒为 0)
+#     total:       0
+#     drafts:      0
+#     submitted:   0
+#   review:         (M2 review 表上线前恒为 0)
+#     pending:     0
+#     approved:    0
+#     rejected:    0
+#   storage:
+#     totalBytes:   number   当前 workspace 总字节数(SUM(file_size))
+#     quotaBytes:   number | null  (M1 恒 null · M5 订阅配额上线填)
+#     fileCount:    number
+#   team:
+#     memberCount:  number   当前 workspace 成员数(user_workspace_role 聚合)
+#     activeToday:  number   last_accessed_at >= today 的 user 数
+#                            (brainstorming Q2c · V9 加的 last_accessed_at 列 ·
+#                             切 workspace 时写入 · 近似"今日访问当前 ws")
+#
+# 实时性:REST polling 2s(fe 自行决定),无 WebSocket(推迟 M2)
+# 错误:
+#   401002 未登录
+#   403003 WORKSPACE_NOT_INITIALIZED
+#   403001 PERMISSION_DENIED:
+#     - 无 analytics:view 权限(editor/operator)
+#     - scope=org 但非 org_admin/ws_admin/super_admin
+GET {{baseUrl}}/api/v1/dashboard/kpi?scope=workspace
+Authorization: Bearer {{token}}
+
+### 1b. GET /api/v1/dashboard/kpi?scope=org · 组织级聚合(仅 org_admin/ws_admin/super_admin)
+GET {{baseUrl}}/api/v1/dashboard/kpi?scope=org
+Authorization: Bearer {{token}}
+
+### 2. GET /api/v1/dashboard/trend · 趋势数据(折线图,ECharts)
+# Query:
+#   metric:  string required   "asset.added" | "ai.analyzed" | "storage.bytes"
+#   range:   string required   "7d" | "30d" | "90d"
+#   scope:   string optional   "workspace"(default) | "org"
+#
+# Response data:
+#   metric:      string   回显
+#   range:       string   回显
+#   unit:        string   "count" | "bytes"
+#   startAt:     ISO8601  数据起点
+#   endAt:       ISO8601  数据终点
+#   buckets:     [{ ts: ISO8601, value: number }]   按日粒度聚合
+#
+# 实现建议:
+#   PG 的 generate_series + LEFT JOIN 填空日 → 0,避免前端补空
+#
+# 错误:
+#   400001 metric / range 枚举错误
+#   401002 / 403003 / 403001
+GET {{baseUrl}}/api/v1/dashboard/trend?metric=asset.added&range=7d
+Authorization: Bearer {{token}}
+
+### 3. GET /api/v1/dashboard/todos · 待办列表(2 类 M1 MVP)
+# 权限: `analytics:view`
+# 固定 workspace 级(无 scope 参数)
+# Query:
+#   limit: number default 20(max 50)
+#
+# Response data: TodoItem[](brainstorming Q4 · 2 类 M1 做)
+#   TodoItem:
+#     id:         string   复合 id,格式 "{source}:{resourceId}"
+#                          如 "ai-task:AI-TASK-XXXX" / "asset:123"
+#     source:     "asset" | "ai-task"
+#     type:       string   子类型
+#                          - ai-task.failed        AI 任务失败可重试(priority=high)
+#                          - asset.pending_review  待人工拉片(priority=normal)
+#     title:      string   展示标题("AI 解析失败:{title}" / "待拉片:{title}")
+#     subtitle:   string | null   ai-task.failed 时为 error_message · 其他 null
+#     link:       string   前端路由(/library/asset/{id}?tab=ai 或 ?tab=review)
+#     createdAt:  ISO8601  原资源创建时间,用于排序
+#     priority:   "high" | "normal" | "low"   业务规则决定
+#
+# 排序:priority asc(high=0 normal=1 low=2)→ createdAt desc
+# 实现:service 层发 2 条 SQL + 合并 + 排序 + limit,不做 UNION(字段差异大)
+#
+# 推迟的 type(不在 M1 范围):
+#   - asset.pending_parse  F8 反转后默认状态会刷屏,推迟 M4
+#   - review.pending       script_review 表 M2 上线,推迟 M2
+#
+# 错误:
+#   401002 未登录
+#   403001 PERMISSION_DENIED(无 analytics:view)
+#   403003 WORKSPACE_NOT_INITIALIZED
+GET {{baseUrl}}/api/v1/dashboard/todos?limit=20
+Authorization: Bearer {{token}}
+
+### -----------------------------------------------------------------------
+### WebSocket(推迟 M2)
+### -----------------------------------------------------------------------
+# 原 plan 定义 `WS /ws/dashboard`,2026-04-11 讨论后决定推迟到 M2:
+#   - M1 前端改用 REST polling(kpi 2s 轮询,trend/todos 按需刷新)
+#   - WS 基建(STOMP / 裸 WS 选型)留给 M2,与 M2 协作实时功能(@mention、审核状态同步)
+#     一起规划,避免为单个仪表盘引入半成品 WS 层
+#   - 本契约不定义 WS 端点

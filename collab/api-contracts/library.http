@@ -1,0 +1,125 @@
+###
+# library.http · 素材库 CRUD 契约
+#
+# Status: stable
+# Owner: backend
+# Related TASK: TASK-M1-007(M1-Sprint2)
+# Last updated: 2026-04-10 (curl suite 64/64 绿,m1-007-curl.mjs)
+#
+# 背景:
+#   - F2 改造 8 新增「素材库」层,数据层级 workspace → library → folder → asset
+#   - F1 调整 1 继续加 org_id + workspace_id,保持租户双字段
+#   - 权限:
+#     * 创建/更新/删除 library 需 `library:manage`
+#       (org_admin / ws_admin 默认拥有,见 V2 种子 96/119 行)
+#     * 列表 / 详情 / 统计 只需登录 + 已 switch-workspace
+#   - 所有查询自动经 `TenantSqlRewriter` 注入
+#     `library.org_id = ? AND library.workspace_id = ?`
+#
+# 返回约定:Result<T> { code, message, data }
+# 错误码:
+#   400001  INVALID_PARAM          参数不合法
+#   401002  NOT_LOGIN              未登录 / token 过期
+#   403001  NO_PERMISSION          无 library:manage 权限
+#   403002  WORKSPACE_NOT_ACCESSIBLE 未选工作区或越权
+#   404    /404001 LIBRARY_NOT_FOUND(M1-Sprint2 加入 ErrorCode)
+###
+
+@baseUrl = http://localhost:8080
+@email = admin@reels.local
+@password = Admin@123456
+
+### 0. 前置:登录 + switch-workspace(登录 → 切工作区拿到带 workspace 的 token)
+POST {{baseUrl}}/api/v1/auth/login
+Content-Type: application/json
+
+{
+  "email": "{{email}}",
+  "password": "{{password}}"
+}
+
+###
+# 把返回的 token 存到 @token,workspaces[0].id 存到 @workspaceId
+POST {{baseUrl}}/api/v1/auth/switch-workspace
+Content-Type: application/json
+Authorization: Bearer {{token}}
+
+{
+  "workspaceId": {{workspaceId}}
+}
+
+###
+# 把切换后的 token 存到 @wsToken
+
+### ---------- 1. GET /api/v1/libraries · 当前工作区的素材库列表 ----------
+# Response data: LibraryDTO[]
+#
+# LibraryDTO:
+#   id:            number                    数据库主键
+#   libraryId:     string (LIB-XXXXXXXX)     业务编码
+#   name:          string
+#   description:   string | null
+#   teamGroupId:   number | null             M1-Sprint4 才启用
+#   accessType:    "team" | "group" | "private"
+#   createdBy:     { id: number, name: string }
+#   createdAt:     ISO8601
+#   updatedAt:     ISO8601
+#
+GET {{baseUrl}}/api/v1/libraries
+Authorization: Bearer {{wsToken}}
+
+### ---------- 2. POST /api/v1/libraries · 新建素材库 ----------
+# 权限:library:manage
+# Request:
+#   name:         string  required   <= 200 字符
+#   description:  string? optional
+#   teamGroupId:  number? optional
+#   accessType:   "team" | "group" | "private"   optional,默认 team
+#
+# Response:LibraryDTO
+POST {{baseUrl}}/api/v1/libraries
+Content-Type: application/json
+Authorization: Bearer {{wsToken}}
+
+{
+  "name": "口腔种植素材库",
+  "description": "改造 8 示例:按产品线隔离",
+  "accessType": "team"
+}
+
+### ---------- 3. GET /api/v1/libraries/{id} · 详情 ----------
+# 响应:LibraryDTO
+# 越权(他租户的 library id)返回 404001,不泄漏 403002
+GET {{baseUrl}}/api/v1/libraries/1
+Authorization: Bearer {{wsToken}}
+
+### ---------- 4. PUT /api/v1/libraries/{id} · 更新 ----------
+# 权限:library:manage
+# Request 字段全部 optional,只更传的字段:
+#   name, description, teamGroupId, accessType
+PUT {{baseUrl}}/api/v1/libraries/1
+Content-Type: application/json
+Authorization: Bearer {{wsToken}}
+
+{
+  "name": "口腔种植素材库(重命名)",
+  "accessType": "group"
+}
+
+### ---------- 5. DELETE /api/v1/libraries/{id} · 软删 + 级联软删 ----------
+# 权限:library:manage
+# 将 library.is_deleted=TRUE,同事务内把该 library 下的 folder 和
+# asset 全部 is_deleted=TRUE。不可恢复界面在 M5 回收站补。
+DELETE {{baseUrl}}/api/v1/libraries/1
+Authorization: Bearer {{wsToken}}
+
+### ---------- 6. GET /api/v1/libraries/{id}/stats · 统计 ----------
+# Response:
+#   {
+#     "assetCount":     number,
+#     "totalSize":      number,   // 字节
+#     "folderCount":    number,
+#     "lastUpdatedAt":  ISO8601 | null
+#   }
+GET {{baseUrl}}/api/v1/libraries/1/stats
+Authorization: Bearer {{wsToken}}

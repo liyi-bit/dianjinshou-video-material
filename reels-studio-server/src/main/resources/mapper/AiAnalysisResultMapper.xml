@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+
+<!--
+  V6 · ai_analysis_result 插入。
+
+  JSONB 列(ffprobe_meta / whisper_segments / vision_raw / cost_meta)在 entity 层
+  存 JSON 字符串,SQL 里用 ::jsonb 显式 cast,避免额外 typehandler。
+  TEXT[] 列(keyframe_urls / vision_tags)走 StringArrayTypeHandler。
+  INSERT 不被 TenantSqlRewriter 改写,org_id/workspace_id 由 Service 从 task 行填。
+-->
+<mapper namespace="com.reels.module.ai.mapper.AiAnalysisResultMapper">
+
+    <insert id="insert" parameterType="com.reels.module.ai.entity.AiAnalysisResult"
+            useGeneratedKeys="true" keyProperty="id" keyColumn="id">
+        INSERT INTO ai_analysis_result (
+            asset_id, org_id, workspace_id, level,
+            ffprobe_meta, thumbnail_url, keyframe_urls, phash,
+            whisper_srt, whisper_segments,
+            vision_tags, vision_summary, vision_raw,
+            cost_meta
+        ) VALUES (
+            #{assetId}, #{orgId}, #{workspaceId}, #{level},
+            CAST(#{ffprobeMeta} AS JSONB),
+            #{thumbnailUrl},
+            #{keyframeUrls,jdbcType=ARRAY,typeHandler=com.reels.common.typehandler.StringArrayTypeHandler},
+            #{phash},
+            #{whisperSrt},
+            CAST(#{whisperSegments} AS JSONB),
+            #{visionTags,jdbcType=ARRAY,typeHandler=com.reels.common.typehandler.StringArrayTypeHandler},
+            #{visionSummary},
+            CAST(#{visionRaw} AS JSONB),
+            CAST(#{costMeta} AS JSONB)
+        )
+    </insert>
+
+</mapper>

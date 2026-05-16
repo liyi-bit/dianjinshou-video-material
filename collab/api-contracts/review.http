@@ -1,0 +1,340 @@
+### Module: review
+### Status: stable
+### Last-updated: 2026-04-11(M2-007 BE 实装闭环 curl 77/77)
+### Related TASK: TASK-M2-007 审核 9 端点 API(M2-Sprint2)
+### Related migration: V15__review_schema.sql(M2-006 已落地)
+### Related docs: 开发计划书 A5 2613-2637 / A6 2639-2662 / 改造 9 1963-2051
+### Related spike: collab/spikes/2026-04-11-m2-007-review-api-design.md
+#
+# Owner: backend
+#
+# 背景:
+#   - M2-Sprint2 核心 TASK · 消费 V15 的 review + review_comment + review_annotation 三表
+#   - **annotation CRUD 不在本 TASK**(留 M2-009 成片审核 UI 同步做)· 本契约只覆盖 review + review_comment
+#   - **9 REST + 1 WS**:list / detail / start / comments(add+edit+resolve) / verdict / neighbors + submit-review 补全 + /ws/reviews/{id}
+#   - **权限零新增**:V2 seed 已预置 review:submit / review:script / review:video
+#   - **关键守护 F5**:creator 只看自己 submitter_id · reviewer 只看自己 reviewer_id · 跨用户归并 404010
+#   - **状态机(改造 9)**:pending → in_review → approved/conditional/rejected(终态不可逆)
+#   - **UX-03 连续模式**:GET /reviews/{id}/neighbors 返 prev/next
+#   - **UX-10 @mention**:POST /comments 时 mentionedUserIds[] 非空 → 复用 M1-017 NotificationProducer 推送
+#   - **UX-09 WebSocket**:/ws/reviews/{id}?token=xxx · 原生 WS · 服务端单向 push · M3 协作感知复用
+#
+# 错误码(本 TASK 新增 5 个,连号从 400018 / 404010):
+#   - 404010 REVIEW_NOT_FOUND
+#   - 404011 REVIEW_COMMENT_NOT_FOUND
+#   - 400018 REVIEW_STATUS_NOT_ALLOWED     (状态机非法转换)
+#   - 400019 REVIEW_TARGET_NOT_FOUND       (submit-review 时 script/final 不存在)
+#   - 400020 REVIEW_NOT_ASSIGNED           (start 时 reviewer_id=null 未分派)
+#
+# 租户隔离:
+#   - review / review_comment 表 · @TenantScoped(force=true) · super admin 也受 workspace 隔离(沿用 M1-015 fix)
+#   - INSERT/UPDATE/DELETE 手写 WHERE
+#   - 跨租户一律归并 404010 · F5
+#
+# 与 M2-002 submit-review 的关系:
+#   - M2-002 partial 实装:改 script.status + 写 script_version(source=submit)· reviewId 永远返 null
+#   - M2-007 补全:ScriptService.submitReview 事务内追加 INSERT review 行 · SubmitReviewResponseDTO.reviewId 返真值
+#   - script.http 的 [A5 submit-review] 段同步更新(Status 保持 stable,微调不破坏)
+#
+###
+
+@baseUrl = http://localhost:8080
+@wsToken = replaceMeAfterSwitchWorkspace
+
+
+### ---------- 1. POST /api/v1/scripts/{id}/submit-review · 提交审核(M2-002 补全) ----------
+# 权限:review:submit(org_admin / ws_admin / creator)
+#
+# M2-007 语义变更:
+#   - M2-002 partial 返 reviewId=null · 本 TASK 起 reviewId 返真值(REV-YYYY-MM-XXXXX)
+#   - 事务内:改 script.status → pending_review + 写 script_version(source=submit)+ INSERT review 行
+#   - reviewerId 可选,给了就填 review.reviewer_id(status=pending) · 不给则 review.reviewer_id=null,待后续 assign
+#
+# Body(SubmitReviewRequest,与 M2-002 保持一致):
+#   reviewerId?:        number     可选 · 提交时同步分派
+#   urgency?:           "low"|"normal"|"high"   默认 "normal"(修订 7)
+#   note?:              string     ≤ 500 · 提交附言
+#   notifyViaFeishu?:   boolean    M2-012 前 ignored
+#   version?:           string     vN.M 格式 · 沿用 M2-002 语义
+#
+# 错误码:
+#   - 404009 script 不存在(原 M2-002 错误码,不变)
+#   - 400015 script.status 非 draft 不可提交审核(原 M2-002)
+#   - 400019 REVIEW_TARGET_NOT_FOUND(script 已被物理删除的极端情况)
+#   - 400016 version 重复(原 M2-002)
+#   - 403001 无 review:submit 权限
+POST {{baseUrl}}/api/v1/scripts/123/submit-review
+Authorization: Bearer {{wsToken}}
+Content-Type: application/json
+
+{
+  "reviewerId": 2,
+  "urgency": "normal",
+  "note": "请重点看一下开场钩子",
+  "notifyViaFeishu": true,
+  "version": "v1.0"
+}
+
+# Response 200(SubmitReviewResponseDTO):
+# {
+#   "code": 0,
+#   "message": "ok",
+#   "data": {
+#     "id": 55,
+#     "scriptId": "SCR-2026-04-00102",
+#     "status": "pending_review",
+#     "version": "v1.0",
+#     "submittedAt": "2026-04-11T14:35:00Z",
+#     "reviewId": "REV-2026-04-00001"
+#   }
+# }
+
+
+### ---------- 2. GET /api/v1/reviews · 审核列表 ----------
+# 权限:review:script 或 review:video(org_admin / ws_admin / reviewer / creator)
+#
+# Query 参数:
+#   status?:     string    pending|in_review|approved|conditional|rejected 单值
+#   type?:       string    script|final
+#   urgency?:    string    low|normal|high
+#   scope?:      string    mine_submitted|mine_assigned|all(默认)· mine_assigned 仅 reviewer 角色有意义
+#   page?:       number    默认 1
+#   size?:       number    默认 30,上限 200
+#   sort?:       string    默认 "urgency_created:asc"(高紧急度先 + 创建时间升序)· 白名单 urgency_created / createdAt:desc / updatedAt:desc
+#
+# Response data:PageResult<ReviewListItemDTO>
+#
+#   ReviewListItemDTO:
+#     id:                number
+#     reviewId:          string (REV-YYYY-MM-XXXXX)
+#     targetType:        "script"|"final"
+#     targetId:          number
+#     targetTitle:       string              (join 到 script.title 或 finals.title)
+#     targetVersion:     string | null
+#     submitterId:       number
+#     submitterName:     string
+#     reviewerId:        number | null
+#     reviewerName:      string | null
+#     urgency:           "low"|"normal"|"high"
+#     status:            "pending"|"in_review"|"approved"|"conditional"|"rejected"
+#     verdict:           "approved"|"conditional"|"rejected" | null
+#     totalComments:     number
+#     resolvedComments:  number
+#     note:              string | null
+#     createdAt:         ISO8601
+#     updatedAt:         ISO8601
+#
+# creator 守护 F5:creator 自动隐式 scope=mine_submitted(不能看别人提交的)
+GET {{baseUrl}}/api/v1/reviews?status=pending&type=script&page=1&size=30
+Authorization: Bearer {{wsToken}}
+
+
+### ---------- 3. GET /api/v1/reviews/{id} · 审核详情(含评论) ----------
+# 权限:review:script 或 review:video + creator/reviewer F5 守护
+#
+# 跨用户访问(非 submitter / 非 reviewer / 非 admin)→ 404010
+#
+# Response data(ReviewDetailDTO):
+#   id, reviewId, targetType, targetId, targetVersion, targetTitle
+#   submitterId, submitterName, reviewerId, reviewerName
+#   urgency, status, verdict, summary, note
+#   totalComments, resolvedComments
+#   createdAt, updatedAt, resolvedAt
+#   comments: ReviewCommentDTO[]              (嵌入,不单独分页)
+#
+#   ReviewCommentDTO:
+#     id:                 number
+#     reviewId:           number
+#     parentCommentId:    number | null
+#     shotIndex:          number | null       (脚本审核定位)
+#     timestampSeconds:   number | null       (成片审核定位)
+#     severity:           "critical"|"suggestion"|"positive"
+#     content:            string
+#     mentionedUserIds:   number[]
+#     resolved:           boolean
+#     resolvedAt:         ISO8601 | null
+#     resolvedBy:         number | null
+#     authorId:           number
+#     authorName:         string
+#     createdAt:          ISO8601
+#     updatedAt:          ISO8601
+GET {{baseUrl}}/api/v1/reviews/1
+Authorization: Bearer {{wsToken}}
+
+
+### ---------- 4. POST /api/v1/reviews/{id}/start · 开始审核 ----------
+# 权限:review:script 或 review:video · 且 currentUser.id == review.reviewer_id(本人才能开始)
+#
+# 语义:reviewer 本人首次打开审核页时调用 · status 从 pending → in_review
+#
+# 错误码:
+#   - 404010 review 不存在
+#   - 400020 REVIEW_NOT_ASSIGNED      review.reviewer_id=null(未分派不可开始)
+#   - 400018 REVIEW_STATUS_NOT_ALLOWED 当前 status 不是 pending
+#   - 403001 非 reviewer 本人
+#
+# Response data:{ id, status: "in_review", startedAt }
+POST {{baseUrl}}/api/v1/reviews/1/start
+Authorization: Bearer {{wsToken}}
+
+
+### ---------- 5. POST /api/v1/reviews/{id}/comments · 新增批注(含回复) ----------
+# 权限:review:script 或 review:video · reviewer/ws_admin/org_admin
+#
+# 语义:
+#   - parent_comment_id=null → 顶层批注
+#   - parent_comment_id != null → 回复某条批注(必须属于同一 review · 否则 404011)
+#   - shot_index 和 timestamp_seconds 互斥(脚本审核填 shot_index · 成片审核填 timestamp_seconds)
+#   - mentionedUserIds 非空 → 异步触发 M1-017 通知(type="mention")
+#   - 成功后通过 WS broadcast 给所有在线 Session(event="comment_added")
+#
+# Body(AddCommentRequest):
+#   parentCommentId?:    number                可选 · 回复
+#   shotIndex?:          number                可选 · 脚本审核
+#   timestampSeconds?:   number                可选 · 成片审核 · NUMERIC(10,3)
+#   severity:            string                required · critical|suggestion|positive
+#   content:             string                required · 1-5000
+#   mentionedUserIds?:   number[]              可选 · 空数组 OK
+#
+# 错误码:
+#   - 404010 review 不存在
+#   - 404011 parent_comment_id 指向不存在或跨 review
+#   - 400018 review.status 已是终态(approved/rejected 不可再评)
+#   - 400001 content 为空 / severity 非法 / shot_index+timestamp_seconds 都填
+POST {{baseUrl}}/api/v1/reviews/1/comments
+Authorization: Bearer {{wsToken}}
+Content-Type: application/json
+
+{
+  "shotIndex": 1,
+  "severity": "critical",
+  "content": "Shot 01 的钩子太弱,建议改为前 3 秒视觉冲击 + 悬念式问句 @李牧",
+  "mentionedUserIds": [2]
+}
+
+# Response 200(ReviewCommentDTO,见 3 号)
+
+
+### ---------- 6. PUT /api/v1/reviews/comments/{id} · 编辑批注 ----------
+# 权限:review:script 或 review:video · 且 currentUser.id == comment.author_id(仅作者可编辑)
+#
+# 语义:editor / reviewer / admin 都可以编辑**自己写的**批注 · 他人的 → 403001
+#
+# Body(EditCommentRequest):
+#   content:             string                required · 1-5000
+#   severity?:           string                可选 · critical|suggestion|positive
+#   mentionedUserIds?:   number[]              可选
+#
+# 错误码:
+#   - 404011 comment 不存在 / 已软删 / 跨租户
+#   - 403001 非作者
+#   - 400018 review 已终态不可改(approved/rejected)
+PUT {{baseUrl}}/api/v1/reviews/comments/1
+Authorization: Bearer {{wsToken}}
+Content-Type: application/json
+
+{
+  "content": "Shot 01 的钩子偏弱(修改后),建议前 3 秒强视觉冲击",
+  "severity": "suggestion"
+}
+
+# Response 200(ReviewCommentDTO 最新快照)
+
+
+### ---------- 7. PUT /api/v1/reviews/comments/{id}/resolve · 标记已处理 ----------
+# 权限:review:script 或 review:video
+#
+# 语义:toggle · resolved=true 时填 resolved_at=NOW() 和 resolved_by=currentUser · false 时清空
+#       触发 WS broadcast event="comment_resolved"
+#
+# Body:{ resolved: boolean }
+#
+# 错误码:
+#   - 404011 comment 不存在
+#   - 400018 review 已终态不可改
+PUT {{baseUrl}}/api/v1/reviews/comments/1/resolve
+Authorization: Bearer {{wsToken}}
+Content-Type: application/json
+
+{
+  "resolved": true
+}
+
+# Response 200:{ id, resolved: true, resolvedAt, resolvedBy }
+
+
+### ---------- 8. POST /api/v1/reviews/{id}/verdict · 提交结论(A6) ----------
+# 权限:review:script 或 review:video · 且 currentUser.id == review.reviewer_id
+#
+# 语义:
+#   - review.status 必须是 in_review
+#   - 事务尾部刷新 resolved_comments / total_comments 冗余字段
+#   - 触发 WS broadcast event="verdict_submitted"
+#   - notifyViaFeishu 接收但 noop(M2-012 前)
+#
+# Body(VerdictRequest):
+#   verdict:             string                required · approved|conditional|rejected
+#   summary?:            string                可选 · 总体评语
+#   notifyViaFeishu?:    boolean               M2-012 前 ignored
+#
+# 错误码:
+#   - 404010 review 不存在
+#   - 403001 非 reviewer 本人
+#   - 400018 status 不是 in_review(pending 未 start 或已终态)
+#
+# Response data(VerdictResponseDTO,对齐 A6):
+#   reviewId:             string
+#   verdict:              string
+#   resolvedComments:     number
+#   totalComments:        number
+#   unresolvedCritical:   number              (未处理的 critical 批注数,前端高亮用)
+POST {{baseUrl}}/api/v1/reviews/1/verdict
+Authorization: Bearer {{wsToken}}
+Content-Type: application/json
+
+{
+  "verdict": "conditional",
+  "summary": "整体不错,Shot 01 的钩子需要加强",
+  "notifyViaFeishu": true
+}
+
+
+### ---------- 9. GET /api/v1/reviews/{id}/neighbors · UX-03 连续模式 ----------
+# 权限:review:script 或 review:video + F5 守护
+#
+# 语义:
+#   - 同 workspace + 同 target_type 的 review 列表,按 urgency(high>normal>low)+ created_at ASC 排序
+#   - 返回当前 review 的 prev 和 next id(边界 null)
+#   - 只统计 is_deleted=FALSE 的 review(terminal status 也包含,方便审完 → 下一条 → 已通过回看)
+#
+# Response data(NeighborDTO):
+#   current:   { id, reviewId }
+#   prev:      { id, reviewId } | null
+#   next:      { id, reviewId } | null
+GET {{baseUrl}}/api/v1/reviews/1/neighbors
+Authorization: Bearer {{wsToken}}
+
+
+### ---------- 10. WS /ws/reviews/{review_id} · UX-09 实时推送 ----------
+# 原生 WebSocket · @ServerEndpoint · 非 REST
+#
+# URL: ws://localhost:8080/ws/reviews/{reviewId}?token={sa_token}
+#
+# Connect 流程:
+#   1. onOpen: 从 query param 取 token → StpUtil.getLoginIdByToken 验证 → 失败 close(4001)
+#   2. 校验当前用户对该 review 有访问权(F5 同 detail)→ 失败 close(4003)
+#   3. pool.join(reviewId, session)
+#
+# Push payload(服务端 → 客户端,JSON):
+#   {
+#     "event": "comment_added"|"comment_resolved"|"verdict_submitted",
+#     "reviewId": 1,
+#     "timestamp": "2026-04-11T14:35:00Z",
+#     "data": { ... }      // 对应 DTO 的子集
+#   }
+#
+# 客户端 → 服务端:**不支持**(服务端单向 push,消息 ignore)
+#
+# 测试建议(M2-007 curl 不覆盖 WS · 标注 skip):
+#   - 浏览器 console:const ws = new WebSocket("ws://localhost:8080/ws/reviews/1?token=" + token)
+#   - wscat:wscat -c "ws://localhost:8080/ws/reviews/1?token=$WS_TOKEN"

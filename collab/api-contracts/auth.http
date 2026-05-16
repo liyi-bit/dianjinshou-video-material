@@ -1,0 +1,172 @@
+###
+# auth.http · 认证与工作区切换契约
+#
+# Status: stable
+# Owner: backend
+# Related TASK: TASK-M1-002 + TASK-M1-015 提前(2026-04-11 字段补齐)
+# Last updated: 2026-04-11 (M1-015 字段差异修复 6/7,curl T1-T4 全绿)
+#
+# 返回格式约定:所有接口返回 Result<T>,即
+#   { "code": 0, "message": "ok", "data": <T> }
+#   业务错误 code != 0,HTTP status 与 code 前 3 位对应
+#   (401xxx → 401, 403xxx → 403, 400xxx → 400, 500xxx → 500)
+#
+# 鉴权:登录后携带 Header:
+#   satoken: <token>                 (Sa-Token 默认名)
+# 或  Authorization: Bearer <token>  (前端推荐)
+###
+
+@baseUrl = http://localhost:8080
+@email = admin@reels.local
+@password = Admin@123456
+
+### 1. POST /api/v1/auth/login · 账号密码登录
+# Request:
+#   email:       string required
+#   password:    string required
+#   redirectUri: string optional(D5,登录后前端回跳用,后端仅透传)
+#
+# Response data(M1-015 起):
+#   token:        string (sa-token,30 天 timeout)
+#   expiresIn:    number (Sa-Token 当前 token 剩余秒数,前端按 expiresIn-60 提前 refresh)
+#   refreshToken: string | null  ⚠ M1 阶段恒为 null,M1-Sprint5+ 真 OAuth2 refresh 才落
+#   user:         UserDTO
+#   workspaces:   WorkspaceDTO[]   ←见下方完整字段定义,按 lastAccessedAt DESC NULLS LAST 排序
+#   redirectUri:  string | null
+#
+# WorkspaceDTO(M1-015 终态):
+#   id:             number              workspace.id
+#   workspaceId:    string              "WS-XXXXX" 业务码
+#   name:           string
+#   description:    string | null
+#   type:           "personal" | "team" V9 起,M1 默认 team(项目无个人版)
+#   orgId:          number
+#   orgCode:        string
+#   orgName:        string
+#   role:           string              ⚠ 旧字段名,新代码请用 myRole(双写,deprecated 但保留)
+#   myRole:         string              v3.5 spec 名,与 role 同值
+#   lastAccessedAt: ISO8601 | null      最近一次 switch-workspace 的时间(UX-05 最近访问排序)
+#   memberCount:    number              当前 workspace 成员数(SQL 子查询实时聚合)
+#   stats:
+#     assetCount:   number              非删除素材数(实时聚合)
+#     scriptCount:  number              M2 script 表上线前固定 0
+#     finalCount:   number              M2 final 表上线前固定 0
+#
+# 错误:
+#   401001 用户名或密码错误  HTTP 401
+POST {{baseUrl}}/api/v1/auth/login
+Content-Type: application/json
+
+{
+  "email": "{{email}}",
+  "password": "{{password}}",
+  "redirectUri": "/scripts/123"
+}
+
+# Expected 200(M1-015 字段补齐后真实响应):
+# {
+#   "code": 0,
+#   "message": "ok",
+#   "data": {
+#     "token": "eyJhbGciOi...",
+#     "expiresIn": 2591999,
+#     "refreshToken": null,
+#     "user": {
+#       "id": 1, "userId": "USR-00001", "email": "admin@reels.local",
+#       "displayName": "系统超级管理员", "avatarUrl": null, "isSuperAdmin": true
+#     },
+#     "workspaces": [
+#       {
+#         "id": 1, "workspaceId": "WS-00001",
+#         "name": "默认工作区", "description": "首个工作区,用于系统初始化",
+#         "type": "team",
+#         "orgId": 1, "orgCode": "ORG-00001", "orgName": "默认组织",
+#         "role": "org_admin", "myRole": "org_admin",
+#         "lastAccessedAt": "2026-04-11T02:49:47.579792Z",
+#         "memberCount": 1,
+#         "stats": { "assetCount": 11, "scriptCount": 0, "finalCount": 0 }
+#       }
+#     ],
+#     "redirectUri": "/scripts/123"
+#   }
+# }
+
+### 1b. 错误密码
+POST {{baseUrl}}/api/v1/auth/login
+Content-Type: application/json
+
+{
+  "email": "{{email}}",
+  "password": "wrong-password"
+}
+
+# Expected 401:
+# {"code": 401001, "message": "用户名或密码错误", "data": null}
+
+
+### 2. GET /api/v1/workspaces · 当前用户可访问的工作区列表
+# 需登录
+GET {{baseUrl}}/api/v1/workspaces
+satoken: <PASTE_TOKEN_FROM_LOGIN>
+
+# Expected 200:
+# {
+#   "code": 0,
+#   "message": "ok",
+#   "data": [ WorkspaceDTO, ... ]
+# }
+#
+# 未登录时:
+#   HTTP 401, {"code": 401002, "message": "未登录或登录已过期"}
+
+
+### 3. POST /api/v1/auth/switch-workspace · 切换工作区
+# 需登录。签发新 token(并发登录),新 token 的 session 内含
+# orgId / workspaceId / role。旧 token 仍有效且保留旧的上下文。
+POST {{baseUrl}}/api/v1/auth/switch-workspace
+Content-Type: application/json
+satoken: <PASTE_TOKEN_FROM_LOGIN>
+
+{
+  "workspaceId": 1
+}
+
+# Expected 200(M1-015 起 workspace 含完整 stats / lastAccessedAt):
+# {
+#   "code": 0,
+#   "message": "ok",
+#   "data": {
+#     "token": "eyJhbGciOi...",   <-- 新 token,前端替换旧 token
+#     "workspace": WorkspaceDTO    <-- 完整字段同上方 login 响应
+#   }
+# }
+#
+# 注意:switch-workspace 会写入 user_workspace_role.last_accessed_at = NOW(),
+# 所以 workspace.lastAccessedAt 在切换后立即拿到当前时间。前端可据此排序「最近访问」。
+#
+# 无权访问该工作区(场景 B:越权 switch):
+#   HTTP 403, {"code": 403002, "message": "无权访问该工作区"}
+#
+# 错误码速览(403 系列):
+#   403001 NO_PERMISSION           无权访问该资源(缺少某项权限)
+#   403002 WORKSPACE_NOT_ACCESSIBLE 无权访问该工作区(越权 switch)→ 前端保持当前页,提示
+#   403003 WORKSPACE_NOT_INITIALIZED 请先选择工作区(已登录但未 switch-workspace 即访问受保护接口)
+#                                   → 前端应跳 /workspace-select(D5 登录回跳场景更清晰)
+
+
+### 4. POST /api/v1/auth/refresh · 续期 token
+# 需登录
+POST {{baseUrl}}/api/v1/auth/refresh
+satoken: <PASTE_TOKEN>
+
+# Expected 200:
+# {"code": 0, "message": "ok", "data": {"token": "eyJhbGciOi..."}}
+
+
+### 5. POST /api/v1/auth/logout · 登出
+# 需登录。当前 token 立即失效
+POST {{baseUrl}}/api/v1/auth/logout
+satoken: <PASTE_TOKEN>
+
+# Expected 200:
+# {"code": 0, "message": "ok", "data": null}

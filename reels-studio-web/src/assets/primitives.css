@@ -1,0 +1,471 @@
+/* =========================================================================
+ * primitives.css · reka-ui Portal content 全局样式
+ * -------------------------------------------------------------------------
+ * 为什么在全局:Vue SFC 的 `<style scoped>` 对 reka-ui 的 Portal 渲染内容
+ * 不生效 —— Portal 把 content 传送到 document.body,scoped 的 data-v-*
+ * 属性无法跨 Portal 边界传递,导致 .ddm-content / .pop-content / .sel-content
+ * 的背景 / 边框 / 阴影 / z-index 全部丢失(见 handoff 2026-04-10-qa-to-fe-
+ * primitives-ddm-transparent.md)。
+ *
+ * 所有值必须来自 tokens.css 的 CSS 变量,禁止魔法数字。
+ * ========================================================================= */
+
+/* -------------------------------------------------------------------------
+ * AppDropdownMenu · content(portal 内)
+ * ------------------------------------------------------------------------- */
+[data-reka-menu-content].ddm-content,
+.ddm-content {
+  background: var(--c-surface);
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-lg);
+  box-shadow: var(--sh-menu);
+  padding: var(--s-1);
+  min-width: 220px;
+  z-index: 100;
+  outline: none;
+  transform-origin: var(--reka-dropdown-menu-content-transform-origin);
+  animation: rk-pop-in var(--dur-default) var(--ease-default);
+  will-change: transform, opacity;
+}
+
+.ddm-content[data-state='closed'] {
+  animation: rk-pop-out 120ms var(--ease-default) forwards;
+  pointer-events: none;
+}
+
+/* AppDropdownMenuItem */
+.ddm-item {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  padding: var(--s-2) var(--s-3);
+  min-height: 32px;
+  border-radius: var(--r-sm);
+  font-size: var(--fs-13);
+  color: var(--c-text);
+  cursor: pointer;
+  outline: none;
+  user-select: none;
+  transition: background var(--dur-fast) var(--ease-default);
+}
+
+.ddm-item[data-highlighted] {
+  background: var(--c-overlay-soft);
+}
+
+.ddm-item--danger {
+  color: var(--c-danger);
+}
+.ddm-item--danger[data-highlighted] {
+  background: var(--c-danger-bg);
+}
+
+.ddm-item[data-disabled] {
+  color: var(--c-text-3);
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
+.ddm-item-leading {
+  display: flex;
+  align-items: center;
+  color: var(--c-text-3);
+  flex-shrink: 0;
+}
+.ddm-item--danger .ddm-item-leading {
+  color: var(--c-danger);
+}
+
+.ddm-item-label {
+  flex: 1;
+  min-width: 0;
+}
+
+.ddm-item-kbd {
+  font-family: var(--font-mono);
+  font-size: var(--fs-11);
+  color: var(--c-text-3);
+  background: var(--c-kbd-bg);
+  border: 1px solid var(--c-kbd-border);
+  border-radius: var(--r-sm);
+  padding: 1px 6px;
+  line-height: 1.4;
+}
+
+/* AppDropdownMenuSeparator */
+.ddm-sep {
+  height: 1px;
+  background: var(--c-border);
+  margin: var(--s-1) 0;
+}
+
+/* -------------------------------------------------------------------------
+ * AppPopover · content(portal 内)
+ * ------------------------------------------------------------------------- */
+.pop-content {
+  background: var(--c-surface);
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-lg);
+  box-shadow: var(--sh-menu);
+  padding: var(--s-1);
+  min-width: 200px;
+  z-index: 100;
+  outline: none;
+  transform-origin: var(--reka-popover-content-transform-origin);
+  animation: rk-pop-in var(--dur-default) var(--ease-default);
+  will-change: transform, opacity;
+}
+
+.pop-content[data-state='closed'] {
+  animation: rk-pop-out 120ms var(--ease-default) forwards;
+  pointer-events: none;
+}
+
+/* -------------------------------------------------------------------------
+ * AppSelect · content(portal 内)
+ * ------------------------------------------------------------------------- */
+.sel-content {
+  background: var(--c-surface);
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-lg);
+  box-shadow: var(--sh-menu);
+  /* 宽度固定为触发按钮宽度，防止长标题横向撑开下拉框 */
+  width: var(--reka-select-trigger-width);
+  min-width: var(--reka-select-trigger-width);
+  max-width: var(--reka-select-trigger-width);
+  max-height: 320px;
+  overflow: hidden;
+  z-index: 110;
+  transform-origin: var(--reka-select-content-transform-origin);
+  animation: rk-pop-in var(--dur-default) var(--ease-default);
+  will-change: transform, opacity;
+}
+
+.sel-content[data-state='closed'] {
+  animation: rk-pop-out 120ms var(--ease-default) forwards;
+  pointer-events: none;
+}
+
+.sel-viewport {
+  padding: var(--s-1);
+}
+
+.sel-group-label {
+  font-size: var(--fs-11);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--c-text-3);
+  padding: var(--s-3) var(--s-4) var(--s-2);
+}
+
+.sel-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--s-3);
+  padding: var(--s-2) var(--s-3);
+  min-height: 36px;
+  border-radius: var(--r-sm);
+  color: var(--c-text);
+  font-size: var(--fs-14);
+  line-height: 1.45;
+  cursor: pointer;
+  outline: none;
+  transition:
+    background var(--dur-fast) var(--ease-default),
+    color var(--dur-fast) var(--ease-default);
+  user-select: none;
+}
+.sel-item[data-highlighted] {
+  background: var(--c-overlay-soft);
+}
+.sel-item[data-state='checked'] {
+  background: var(--c-primary-bg);
+  color: var(--c-primary);
+  font-weight: 500;
+}
+.sel-item[data-disabled] {
+  color: var(--c-text-3);
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
+.sel-item-body {
+  display: grid;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: break-word;
+  word-break: break-word;
+}
+
+.sel-item-desc {
+  font-size: var(--fs-12);
+  color: var(--c-text-3);
+  font-weight: 400;
+}
+
+.sel-item-check {
+  display: flex;
+  align-items: flex-start;
+  padding-top: 3px;
+  flex-shrink: 0;
+  color: var(--c-primary);
+}
+
+.sel-empty {
+  padding: var(--s-6) var(--s-4);
+  text-align: center;
+  font-size: var(--fs-13);
+  color: var(--c-text-3);
+}
+
+/* -------------------------------------------------------------------------
+ * AppDialog · overlay + content(portal 内)
+ * -------------------------------------------------------------------------
+ * 金色风模态:overlay 暖黑 0.55 + 8px blur 毛玻璃,content 居中 r-xl 圆角 + sh-4
+ * 进入动画 dlg-in 200ms,关闭 dlg-out 120ms
+ * ------------------------------------------------------------------------- */
+.dlg-overlay {
+  position: fixed;
+  inset: 0;
+  background: var(--c-overlay-strong);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  z-index: 100;
+  animation: dlg-fade-in var(--dur-default) var(--ease-default);
+}
+.dlg-overlay[data-state='closed'] {
+  animation: dlg-fade-out 120ms var(--ease-default) forwards;
+  pointer-events: none;
+}
+
+.dlg-content {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 480px;
+  max-width: 92vw;
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--c-surface);
+  border-radius: var(--r-xl);
+  box-shadow: var(--sh-4);
+  z-index: 101;
+  outline: none;
+  overflow: hidden;
+  animation: dlg-in var(--dur-default) var(--ease-default);
+}
+.dlg-content[data-size='sm'] { width: 380px; }
+.dlg-content[data-size='lg'] { width: 600px; }
+.dlg-content[data-size='xl'] { width: 640px; }
+.dlg-content[data-state='closed'] {
+  animation: dlg-out 120ms var(--ease-default) forwards;
+  pointer-events: none;
+}
+
+.dlg-content-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--s-4);
+  padding: var(--s-6) var(--s-6) var(--s-4);
+}
+
+.dlg-content-head[data-with-hero='true'] {
+  padding-top: var(--s-5);
+  gap: var(--s-4);
+}
+
+.dlg-content-hero {
+  width: 48px;
+  height: 48px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--r-lg);
+  background: var(--c-primary-bg);
+  color: var(--c-primary);
+  box-shadow: inset 0 0 0 1px var(--c-primary-bg);
+}
+
+.dlg-content-title-wrap {
+  flex: 1;
+  min-width: 0;
+}
+
+.dlg-content-title {
+  font-size: var(--fs-19);
+  font-weight: 600;
+  color: var(--c-text);
+  letter-spacing: -0.01em;
+  margin: 0;
+}
+
+.dlg-content-desc {
+  margin-top: var(--s-1);
+  font-size: var(--fs-13);
+  color: var(--c-text-2);
+  line-height: 1.5;
+}
+
+.dlg-content-close {
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--r-sm);
+  border: none;
+  background: transparent;
+  color: var(--c-text-3);
+  cursor: pointer;
+  transition: all var(--dur-fast) var(--ease-default);
+}
+.dlg-content-close:hover {
+  background: var(--c-overlay-soft);
+  color: var(--c-text);
+}
+
+.dlg-content-body {
+  padding: 0 var(--s-6) var(--s-5);
+  font-size: var(--fs-14);
+  color: var(--c-text-2);
+  line-height: 1.6;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.dlg-content-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--s-2);
+  padding: var(--s-4) var(--s-6) var(--s-6);
+  border-top: 1px solid var(--c-border);
+}
+
+@keyframes dlg-fade-in {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+@keyframes dlg-fade-out {
+  to { opacity: 0; }
+}
+@keyframes dlg-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+}
+@keyframes dlg-out {
+  to {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.96);
+  }
+}
+
+/* -------------------------------------------------------------------------
+ * 共享动画关键帧
+ * ------------------------------------------------------------------------- */
+@keyframes rk-pop-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96) translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes rk-pop-out {
+  to {
+    opacity: 0;
+    transform: scale(0.96) translateY(-4px);
+  }
+}
+
+/* -------------------------------------------------------------------------
+ * 通用按钮(portal 内及全局共用)
+ * -------------------------------------------------------------------------
+ * btn-primary / btn-secondary 定义在全局,避免 Portal 跨边界 scoped 失效
+ * ------------------------------------------------------------------------- */
+.btn-primary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+  height: 32px;
+  padding: 0 var(--s-4);
+  background: var(--c-primary);
+  color: #fff;
+  border: none;
+  border-radius: var(--r-md);
+  font-size: var(--fs-13);
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.2s;
+  white-space: nowrap;
+}
+.btn-primary:hover:not(:disabled) {
+  background: var(--c-primary-hover);
+  box-shadow: var(--sh-primary-glow);
+  transform: translateY(-1px);
+}
+.btn-primary:active { transform: translateY(0); }
+.btn-primary:disabled { background: var(--c-text-3); cursor: not-allowed; box-shadow: none; transform: none; }
+
+.btn-secondary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+  height: 32px;
+  padding: 0 var(--s-4);
+  background: var(--c-surface);
+  color: var(--c-text);
+  border: 1px solid var(--c-border-2);
+  border-radius: var(--r-md);
+  font-size: var(--fs-13);
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+.btn-secondary:hover:not(:disabled) {
+  background: var(--c-surface-2);
+  border-color: var(--c-primary);
+  color: var(--c-primary);
+}
+.btn-secondary:disabled { opacity: 0.5; cursor: not-allowed; }
+
+/* -------------------------------------------------------------------------
+ * 弹窗内共享动效(队列项 stagger / 进度条 shimmer / 成功 pop)
+ * ------------------------------------------------------------------------- */
+@keyframes dlg-row-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes dlg-pop-in {
+  0%   { opacity: 0; transform: scale(0); }
+  60%  { opacity: 1; transform: scale(1.15); }
+  100% { transform: scale(1); }
+}
+
+@keyframes dlg-shimmer {
+  0%   { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
+}

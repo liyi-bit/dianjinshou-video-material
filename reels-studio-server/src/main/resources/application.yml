@@ -1,0 +1,108 @@
+spring:
+  application:
+    name: reels-studio-server
+  profiles:
+    active: ${SPRING_PROFILES_ACTIVE:local}
+  datasource:
+    driver-class-name: org.postgresql.Driver
+    hikari:
+      maximum-pool-size: 10
+      minimum-idle: 2
+      connection-timeout: 10000
+  flyway:
+    enabled: true
+    baseline-on-migrate: true
+    locations: classpath:db/migration
+  servlet:
+    multipart:
+      enabled: true
+      max-file-size: 10MB
+      max-request-size: 12MB
+      file-size-threshold: 1MB
+
+server:
+  port: 8080
+  servlet:
+    context-path: /
+
+mybatis:
+  mapper-locations: classpath:mapper/**/*.xml
+  type-handlers-package: com.reels.common.typehandler
+  configuration:
+    map-underscore-to-camel-case: true
+
+sa-token:
+  token-name: satoken
+  # 默认 7 天；勾选「记住我」登录时,AuthService 覆盖为 30 天(SaLoginModel.setTimeout)
+  timeout: 604800
+  active-timeout: -1
+  is-concurrent: true
+  is-share: false
+  token-style: uuid
+  is-log: false
+
+logging:
+  level:
+    com.reels: INFO
+    org.springframework.jdbc.core: INFO
+
+reels:
+  storage:
+    # 切换此字段在 minio / cos 之间切换，两方客户端均保留以支持历史 URL 兜底读取
+    active: minio
+    minio:
+      endpoint: http://minio:9000
+      bucket: reels-assets
+      access-key: ${MINIO_ACCESS_KEY:minioadmin}
+      secret-key: ${MINIO_SECRET_KEY:minioadmin}
+    cos:
+      bucket: "dianjinshou202604-1251041324"
+      region: ap-beijing
+      access-key: ${COS_ACCESS_KEY:}
+      secret-key: ${COS_SECRET_KEY:}
+
+  ai:
+    ffmpeg:
+      binary: ffmpeg
+      probe-binary: ffprobe
+      process-timeout-seconds: 600
+      work-dir: target/ai-work
+    # 云雾(yunwu.ai)OpenAI 兼容中转，所有视觉模型统一走这里。
+    # 真实 api-key 通过超管 AI 配置页写入 DB，或 application-local.yml / 环境变量注入（DB 优先）。
+    yunwu:
+      api-key: ${YUNWU_API_KEY:}
+      base-url: https://yunwu.ai/v1
+    speech:
+      engine: tencent-cloud-asr
+      secret-id: ${TENCENT_ASR_SECRET_ID:}
+      secret-key: ${TENCENT_ASR_SECRET_KEY:}
+    vision:
+      default-engine: qwen-vl-max-latest
+      stub-available: false
+      video-url-mode: false
+      video-url-fps: 2.0
+    ytdlp:
+      enabled: false
+      binary: yt-dlp
+      timeout-seconds: 120
+      cookies-file: ""
+    worker:
+      enabled: true
+      stream-publish: true
+      block-poll-ms: 1000
+      stream-key-prefix: "ai:queue"
+      consumer-group: "ai-workers"
+      consumer-name: "worker-1"
+
+  watch:
+    enabled: false
+    scan-interval-seconds: 2
+    stable-window-seconds: 3
+    directories: []
+
+  sms:
+    provider: dahan
+    dahan:
+      endpoint: "https://dhst.bangkao.com"
+      account: ${DAHAN_SMS_ACCOUNT:}
+      password: ${DAHAN_SMS_PASSWORD:}

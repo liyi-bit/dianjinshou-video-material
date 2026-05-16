@@ -1,0 +1,98 @@
+/*
+ * Reels Studio 设计 token · 金色主题(Gold Edition · 与 reels-studio-web 同源)
+ * 来源:collab/design-system/tokens.css(金色版 v4.0),Popup 只取必要子集
+ * 任何颜色 / 间距 / 圆角 / 阴影 / 字号 / 字重必须用 var(--*),禁裸 hex / Tailwind gray
+ */
+:root {
+  /* 表面 */
+  --c-bg: #FAF8F3;
+  --c-surface: #FFFFFF;
+  --c-surface-2: #FBF9F3;
+  --c-border: #E8E2D0;
+  --c-border-2: #D6CDB0;
+
+  /* 文本 */
+  --c-text: #1C1A15;
+  --c-text-2: #6E6654;
+  --c-text-3: #9C9480;
+
+  /* 品牌(香槟金) */
+  --c-primary: #D4AF37;
+  --c-primary-hover: #E6C558;
+  --c-primary-deep: #A8862B;
+  --c-primary-bg: #FBF3D9;
+
+  /* 深色装饰底 */
+  --c-ink: #1A1611;
+  --c-ink-2: #2A241B;
+  --c-ink-text: #F5EDD6;
+  --c-ink-text-2: #C9B98A;
+
+  /* 状态 */
+  --c-success: #2FA95A;
+  --c-warning: #E89200;
+  --c-danger: #D93B30;
+  --c-info: #2C7BC4;
+
+  /* 半透明状态背景 */
+  --c-success-bg: rgba(47, 169, 90, 0.10);
+  --c-warning-bg: rgba(232, 146, 0, 0.10);
+  --c-danger-bg: rgba(217, 59, 48, 0.08);
+
+  /* 间距 */
+  --s-1: 4px;
+  --s-2: 8px;
+  --s-3: 12px;
+  --s-4: 16px;
+  --s-5: 20px;
+  --s-6: 24px;
+  --s-8: 32px;
+
+  /* 圆角 */
+  --r-sm: 6px;
+  --r-md: 10px;
+  --r-lg: 14px;
+  --r-xl: 20px;
+
+  /* 字号 */
+  --fs-11: 11px;
+  --fs-12: 12px;
+  --fs-13: 13px;
+  --fs-14: 14px;
+  --fs-15: 15px;
+  --fs-17: 17px;
+  --fs-19: 19px;
+
+  /* 阴影(暖色投影) */
+  --sh-1: 0 1px 2px rgba(70, 50, 20, 0.05);
+  --sh-2: 0 2px 8px rgba(70, 50, 20, 0.07);
+  --sh-3: 0 4px 16px rgba(70, 50, 20, 0.10);
+  --sh-focus: 0 0 0 3px rgba(212, 175, 55, 0.22);
+  --sh-primary-glow: 0 4px 16px rgba(212, 175, 55, 0.45), 0 1px 3px rgba(168, 134, 43, 0.30);
+  --sh-logo-glow: 0 8px 28px rgba(212, 175, 55, 0.38), 0 2px 6px rgba(168, 134, 43, 0.25);
+
+  /* 金属渐变 */
+  --grad-gold-metal: linear-gradient(135deg, #E6C558 0%, #D4AF37 50%, #A8862B 100%);
+  --grad-gold-soft: linear-gradient(135deg, #F5E3A8 0%, #D4AF37 100%);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html, body, #app {
+  margin: 0;
+  padding: 0;
+  font-family: -apple-system, "SF Pro Display", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-size: var(--fs-14);
+  line-height: 1.5;
+  color: var(--c-text);
+  -webkit-font-smoothing: antialiased;
+  background: var(--c-bg);
+}
+
+/* Popup 强制宽度,Chrome MV3 默认 popup 不会自适应内容宽度 */
+body {
+  width: 360px;
+  min-height: 200px;
+}

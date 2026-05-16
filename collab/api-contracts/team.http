@@ -1,0 +1,215 @@
+###
+# team.http · 团队管理契约
+#
+# Status: stable(2026-04-11 实装闭环 · curl 36/36 全绿 · M1-016 42/42 + M1-019 41/41 回归零破坏)
+# Owner: backend
+# Related TASK: TASK-M1-015
+# Last updated: 2026-04-11(brainstorming spike 同步 8 处修订 + 错误码 rename)
+#
+# 说明:
+#   M1-Sprint4 TASK-M1-015「团队管理」BE 契约。对应原型图 P11。
+#
+#   **MVP 范围**(2026-04-11 确认):
+#     - 管理员直接添加/移除已有用户(不做 token 邀请短链 → M2)
+#     - 角色变更(RBAC 集成)
+#     - 列表查询
+#     - 飞书同步端点保留但 M1 降级为 noop(只返回 { success: false, message: "M1 未启用" })
+#     - 新增前置 GET /api/v1/users/search(见 §6)· brainstorming Q6 决策:
+#       保持 POST 成员的 userId 语义,fe 用 search 端点找 userId
+#
+#   **复用现有数据层**:team 概念物理上就是 user_workspace_role 表,
+#   本 TASK 不新建任何表/列。本 sprint 只写 Controller/Service/Mapper 新查询方法。
+#
+#   **RBAC 6 角色**(V1 schema user_workspace_role.role CHECK 硬约束 + V2__seed_data 22 权限矩阵):
+#     `org_admin / ws_admin / reviewer / creator / editor / operator`
+#     中文 label 映射(service 层 ROLE_LABELS 静态 Map):
+#       org_admin → 组织管理员
+#       ws_admin  → 工作区管理员
+#       reviewer  → 审核员
+#       creator   → 创作者
+#       editor    → 剪辑
+#       operator  → 运营
+#     操作权限(brainstorming Q3 决策 · 全复用 V2 seed 现有 permission):
+#       - GET  /members                   · 无 @RequirePermission(logged-in + switch-ws 即可)
+#       - POST /members                   · `member:manage`(org_admin + ws_admin)
+#       - PUT  /members/{id}/role         · `role:assign`(org_admin + ws_admin)
+#       - DEL  /members/{id}              · `member:manage`
+#       - POST /sync-feishu               · `member:manage`(M1 noop 但仍鉴权)
+#       - GET  /users/search              · `member:manage`(防 creator/viewer 枚举用户库)
+#
+#   **租户隔离**:所有操作自动附 org_id + workspace_id 条件(PermissionInterceptor + TenantSqlRewriter)
+#
+# 返回格式:统一 Result<T> / PageResult<T>
+###
+
+@baseUrl = http://localhost:8080
+@token = <paste-token-from-auth-login>
+
+### 1. GET /api/v1/team/members · 成员列表
+# 权限: **无 @RequirePermission**(只要 logged-in + switch-ws)
+#       TenantSqlInterceptor 自动追加 org_id + workspace_id 过滤,所有 6 角色都能看
+#       (brainstorming Q3 a · 细粒度权限下放,list 对 viewer 也开放)
+# Query:
+#   page:      number default 1
+#   size:      number default 20(max 100)
+#   keyword:   string optional(按 user.display_name / email 模糊,ILIKE)
+#   role:      string optional(org_admin/ws_admin/reviewer/creator/editor/operator)
+#
+# Response data: PageResult<TeamMemberDTO>
+#   TeamMemberDTO:
+#     id:             number   user_workspace_role.id(PK)
+#     userId:         number   user_account.id(FK bigint · 用于 PUT/DELETE 路径参数)
+#     userCode:       string   "USR-XXXXX"(user_account.user_id 业务码)
+#     displayName:    string
+#     email:          string
+#     avatarUrl:      string | null
+#     role:           string   schema 6 枚举之一
+#     roleLabel:      string   中文名「组织管理员/工作区管理员/审核员/创作者/剪辑/运营」
+#     joinedAt:       ISO8601  user_workspace_role.joined_at
+#     lastAccessedAt: ISO8601 | null(V9 user_workspace_role.last_accessed_at)
+#     isSelf:         boolean  是否是当前登录用户(fe 据此禁用"操作自己")
+#
+# ORDER BY: role 权重(org_admin→operator)+ joined_at ASC
+#
+# 错误:
+#   401002 未登录
+#   403003 WORKSPACE_NOT_INITIALIZED
+GET {{baseUrl}}/api/v1/team/members?page=1&size=20
+Authorization: Bearer {{token}}
+
+### 2. POST /api/v1/team/members · 添加成员(MVP:直接添加已有用户)
+# 权限: `member:manage`(org_admin + ws_admin)
+# Request:
+#   userId:   number required   需要是 user_account.id(fe 用 /users/search 搜到)
+#   role:     string required   **禁 org_admin** · 只接受 ws_admin/reviewer/creator/editor/operator
+#                               (brainstorming Q5 a · org_admin 身份只能通过 PUT role 授予)
+#
+# 校验:
+#   - role 非 org_admin(Bean Validation @Pattern 兜底,非法返 400001)
+#   - 不能把自己加进去(400010 CANNOT_AFFECT_SELF · 与 remove 共享 code)
+#   - userId 必须是当前 org 的成员(查 user_workspace_role existsInOrg · 跨 org 归并 404001)
+#   - 不能重复添加到同一 workspace(400009 MEMBER_ALREADY_EXISTS)
+#
+# Response data: TeamMemberDTO(新添加的,含 roleLabel)
+#
+# 错误:
+#   400001 参数错误(role 非白名单 / userId 缺失 / role=org_admin)
+#   400009 MEMBER_ALREADY_EXISTS
+#   400010 CANNOT_AFFECT_SELF(不能对自己执行该操作)
+#   403001 PERMISSION_DENIED(无 member:manage)
+#   404001 USER_NOT_FOUND(跨 org 或用户不存在归并)
+POST {{baseUrl}}/api/v1/team/members
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "userId": 42,
+  "role": "editor"
+}
+
+### 3. PUT /api/v1/team/members/{userId}/role · 修改角色
+# 权限: `role:assign`(org_admin + ws_admin · brainstorming Q3 a 精细挂载)
+# Request:
+#   role: string required   6 角色全集(org_admin/ws_admin/reviewer/creator/editor/operator)
+#
+# 校验:
+#   - 不能修改自己的角色(400011 CANNOT_CHANGE_SELF_ROLE · 防自降级锁死)
+#   - target 必须是当前 workspace 的成员(404007 MEMBER_NOT_FOUND)
+#   - ws_admin 不能把别人升 org_admin(400012 CANNOT_ASSIGN_ORG_ADMIN · brainstorming Q5 a)
+#   - 不能降级最后一个 org_admin(400013 CANNOT_AFFECT_LAST_ORG_ADMIN 共享码)
+#   - super admin 快速路:绕过 400012/400013,但 400011 自守仍生效
+#
+# Response data: TeamMemberDTO(改后的,含 roleLabel)
+#
+# 错误:
+#   400001 参数错误(role 非枚举)
+#   400011 CANNOT_CHANGE_SELF_ROLE
+#   400012 CANNOT_ASSIGN_ORG_ADMIN(仅 org_admin 可授予 org_admin 角色)
+#   400013 CANNOT_AFFECT_LAST_ORG_ADMIN(不能降级最后一个 org_admin · 与 remove 共享)
+#   403001 PERMISSION_DENIED(无 role:assign)
+#   404007 MEMBER_NOT_FOUND(不存在 / 跨 WS 归并)
+PUT {{baseUrl}}/api/v1/team/members/42/role
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "role": "director"
+}
+
+### 4. DELETE /api/v1/team/members/{userId} · 移除成员
+# 权限: `member:manage`(org_admin + ws_admin)
+# 校验:
+#   - 不能移除自己(400010 CANNOT_AFFECT_SELF · 与 add 共享 code)
+#   - target 必须是当前 workspace 的成员(404007 MEMBER_NOT_FOUND)
+#   - ws_admin 不能移除 org_admin(400014 CANNOT_REMOVE_ORG_ADMIN_AS_WS_ADMIN)
+#   - 不能移除最后一个 org_admin(400013 CANNOT_AFFECT_LAST_ORG_ADMIN 共享码)
+#   - super admin 快速路:绕过 400013/400014,但 400010 自守仍生效
+# 实现:**硬删** DELETE FROM user_workspace_role(brainstorming Q3 决策 1 · 关联表无数据损失,
+#       审计走 M5 audit_log)
+#
+# 错误:
+#   400010 CANNOT_AFFECT_SELF
+#   400013 CANNOT_AFFECT_LAST_ORG_ADMIN
+#   400014 CANNOT_REMOVE_ORG_ADMIN_AS_WS_ADMIN
+#   403001 PERMISSION_DENIED
+#   404007 MEMBER_NOT_FOUND
+DELETE {{baseUrl}}/api/v1/team/members/42
+Authorization: Bearer {{token}}
+
+### 5. POST /api/v1/team/sync-feishu · 从飞书同步组织架构(M1 降级 noop)
+# 权限: `member:manage`(仍然鉴权,防止 creator/viewer 撞入口)
+# Request:
+#   dryRun: boolean default true
+#
+# M1 行为:无论 dryRun 是 true 还是 false,都直接返回:
+#   {
+#     "code": 0, "message": "ok",
+#     "data": { "success": false, "reason": "M1 未接真飞书,请在 M2 启用",
+#               "added": 0, "updated": 0, "removed": 0 }
+#   }
+#
+# M2+ 行为:调用飞书 open api 拉组织架构,diff 本地 user 表,插入/更新/软删
+POST {{baseUrl}}/api/v1/team/sync-feishu
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "dryRun": true
+}
+
+### -----------------------------------------------------------------------
+### 子页 0. 前置:用户搜索(POST 成员的依赖 · brainstorming Q6 a 决策)
+### -----------------------------------------------------------------------
+
+### 6. GET /api/v1/users/search · 搜索当前 org 内用户
+# 权限: `member:manage`(防 creator/viewer 枚举用户库)
+# Query:
+#   keyword: string required  · 至少 1 字符,trim 非空
+#                                匹配 ua.display_name / ua.email / ua.user_id(USR-XXXXX)
+#                                PG ILIKE 不区分大小写
+#   limit:   number optional  · default 20 · max 20
+#
+# Scope:
+#   - 只返回当前 org 内的 user(跨 org 不可见 · F5 守)
+#   - 通过 JOIN user_workspace_role uwr_any ... org_id = #{orgId} 实现
+#   - DISTINCT ua.id 防多 workspace 下同一 user 重复
+#
+# Response data: Array<UserSearchItemDTO>
+#   UserSearchItemDTO:
+#     id:             number     user_account.id(用于 POST /team/members 的 userId)
+#     userCode:       string     "USR-XXXXX"
+#     displayName:    string
+#     email:          string
+#     avatarUrl:      string | null
+#     alreadyMember:  boolean    该用户是否已在当前 workspace(fe 展示灰态"已加入")
+#
+# ORDER BY: alreadyMember ASC, display_name ASC(未加入的排前面,让 fe 优先看到可添加的)
+#
+# 错误:
+#   401002 未登录
+#   403001 PERMISSION_DENIED(无 member:manage)
+#   403003 WORKSPACE_NOT_INITIALIZED
+#
+# 注:ua.status='active' 的才返,disabled/pending 账号不推荐给管理员添加
+GET {{baseUrl}}/api/v1/users/search?keyword=张&limit=20
+Authorization: Bearer {{token}}

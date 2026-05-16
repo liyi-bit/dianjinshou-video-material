@@ -1,0 +1,142 @@
+###
+# notifications.http · 通知系统契约
+#
+# Status: stable(2026-04-11 实装闭环 · curl 32/32 全绿 · M1-015 36/36 + M1-016 42/42 + M1-019 41/41 回归零破坏)
+# Owner: backend
+# Related TASK: TASK-M1-017
+# Last updated: 2026-04-11
+#
+# 说明:
+#   M1-Sprint4 TASK-M1-017「通知系统」BE 契约。
+#
+#   **范围**:
+#     - 站内信 CRUD(仅 GET/PUT 用户侧,写入由后端服务产生)
+#     - 飞书 Bot 发送:M1 降级为 noop,只落站内信不发飞书
+#     - D5 支持 redirectUri(点击通知跳转)
+#
+#   **数据层**:V12 新建 notification 表,见迁移文件
+#
+#   **通知类型**(type 字段枚举):
+#     - review     审核类(有素材待审 / 有审核结果)
+#     - capture    采集类(URL 导入完成 / 抓取失败)
+#     - system     系统类(配额告警 / 策略变更)
+#     - mention    @mention(M2 UX-10 协作铺路,M1 先预留 type)
+#
+#   **未读计数**:通过 GET /notifications/unread-count 拉取,或 GET 列表带 stats
+#
+#   **租户隔离**:notification.user_id + notification.workspace_id 双 key,
+#     用户切换 workspace 时只看当前 workspace 的通知(组织级通知 workspace_id = null)
+#
+# 返回格式:统一 Result<T> / PageResult<T>
+###
+
+@baseUrl = http://localhost:8080
+@token = <paste-token-from-auth-login>
+
+### 1. GET /api/v1/notifications · 通知列表(分页)
+# 权限: 登录即可(不需要特殊权限,用户只能看自己的通知)
+# Query:
+#   page:   number default 1
+#   size:   number default 20(max 100)
+#   type:   string optional    all / review / capture / system / mention
+#   unread: boolean optional   只看未读
+#
+# Response data: PageResult<NotificationDTO>
+#   NotificationDTO:
+#     id:          number
+#     type:        "review"|"capture"|"system"|"mention"
+#     title:       string
+#     body:        string          支持纯文本(富文本/markdown M2+)
+#     link:        string | null   点击跳转的前端路由(如 /library/asset/123)
+#     redirectUri: string | null   D5:外部来源(飞书/邮件)点击回跳时使用
+#     payload:     object | null   额外元数据(assetId / reviewerId 等)
+#     readAt:      ISO8601 | null  null = 未读
+#     createdAt:   ISO8601
+#
+# 分页响应:PageResult 标准 {items, total, page, size},**不附加 stats.unread**
+# (brainstorming Q5 决策:fe 单独调 /unread-count 轻量端点,避免扩展 PageResult)
+#
+# 错误:
+#   401002 未登录
+#   403003 未选 workspace
+GET {{baseUrl}}/api/v1/notifications?page=1&size=20
+Authorization: Bearer {{token}}
+
+### 1b. GET /api/v1/notifications?unread=true · 只看未读
+GET {{baseUrl}}/api/v1/notifications?unread=true&page=1&size=20
+Authorization: Bearer {{token}}
+
+### 2. GET /api/v1/notifications/unread-count · 未读计数(轻量端点,顶栏 polling 用)
+# Response data:
+#   total:   number    所有未读
+#   review:  number
+#   capture: number
+#   system:  number
+#   mention: number
+GET {{baseUrl}}/api/v1/notifications/unread-count
+Authorization: Bearer {{token}}
+
+### 3. PUT /api/v1/notifications/{id}/read · 标记单条已读
+# 权限: 登录即可,service 层 F5 守(跨用户 / 跨 workspace 归并到 404008)
+# 幂等:已读再标记不抛错,返回 DTO 现状
+# Response data: NotificationDTO(带 readAt=now)
+#
+# 错误:
+#   401002 未登录
+#   403003 未选 workspace
+#   404008 NOTIFICATION_NOT_FOUND(包括跨用户 / 跨 workspace / 不存在,brainstorming Q2 连号)
+PUT {{baseUrl}}/api/v1/notifications/1/read
+Authorization: Bearer {{token}}
+
+### 4. PUT /api/v1/notifications/read-all · 全部标记已读
+# 权限: 登录即可,只标记自己在当前 workspace + 组织级的通知
+# Query:
+#   type: string optional · 4 枚举 'review'/'capture'/'system'/'mention' · 单类型标记
+#                          省略(或不传) → 全部类型
+#                          兜底 'all' → service 层 normalizeType 视作省略(fe 传错也 OK)
+#                          (brainstorming Q3 b 决策 · fe Session 14 代码已按此写)
+# 幂等:已读的行 SQL 层 `WHERE read_at IS NULL` 过滤,不会重复 UPDATE
+# Response data:
+#   affected: number · 本次真正 UPDATE 的行数(已读行不计入)
+#
+# 错误:
+#   400001 type 非法枚举(传了 'foo' 这类非 4 枚举 + 非 'all' 值)
+#   401002 未登录
+#   403003 未选 workspace
+PUT {{baseUrl}}/api/v1/notifications/read-all
+Authorization: Bearer {{token}}
+
+### 4b. PUT /api/v1/notifications/read-all?type=review · 只标记审核类为已读
+PUT {{baseUrl}}/api/v1/notifications/read-all?type=review
+Authorization: Bearer {{token}}
+
+### 4c. PUT /api/v1/notifications/read-all?type=all · 兜底 "all" 视作省略
+PUT {{baseUrl}}/api/v1/notifications/read-all?type=all
+Authorization: Bearer {{token}}
+
+### -----------------------------------------------------------------------
+### 内部产生通知的端点(service 内部调用,非 HTTP 暴露)
+### -----------------------------------------------------------------------
+# NotificationProducer.send(userId, type, title, body, link, redirectUri, payload)
+#
+# 埋点位置(M1-017 实装时):
+#   - M1-014 URL 导入完成/失败     → type=capture
+#   - M1-013 目录监听入库成功      → type=capture
+#   - M2 script 审核请求/结果      → type=review(M2 时再接)
+#   - M1-012 AI 分析失败          → type=system
+#   - 存储配额 / 订阅到期          → type=system(M5 时接)
+
+### -----------------------------------------------------------------------
+### 飞书 Bot 发送(M1 降级 noop,M2 真接)
+### -----------------------------------------------------------------------
+# FeishuNotifier.send(userId, notification) {
+#   if (!feishuConfig.enabled) {
+#     log.debug("feishu bot disabled, skipping external push, station-letter only");
+#     return FeishuResult.skipped("M1 未启用");
+#   }
+#   // M2+ 真 POST 到飞书 open api
+# }
+#
+# application.yml 默认:
+#   reels.feishu.enabled: false
+#   reels.feishu.webhook-url: ""

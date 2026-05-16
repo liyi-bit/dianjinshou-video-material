@@ -1,0 +1,23 @@
+-- ============================================================
+-- V7__enable_pgvector.sql
+-- M3 前置 · 启用 pgvector 扩展(语义搜索 / 同质化预警基础)
+--
+-- 来源:
+--   - qa→be handoff: 2026-04-11-qa-to-be-pgvector-enable.md
+--   - backlog long-term item: [P3] qa→arch pgvector
+--
+-- 背景:
+--   - pg_available_extensions 已显示 vector 0.8.2(二进制已装到 PG 实例)
+--   - 本迁移在 reels_studio 数据库注册扩展,供 M3 asset_phashes 等表使用
+--
+-- 权限:
+--   - CREATE EXTENSION 需 superuser 或 db owner
+--   - 远程 docker dev 环境:由 DBA 一次性 `psql -U postgres -d reels_studio -c "CREATE EXTENSION vector"` 预执行
+--   - 本迁移用 IF NOT EXISTS 保证幂等,Flyway 仅做记账(flyway_schema_history 可追溯)
+--
+-- 不做的事:
+--   - 不给任何业务表加 vector 列(asset_phashes embedding 列是 M3 的活)
+--   - 不创建向量索引(ivfflat / hnsw 也是 M3 的活)
+-- ============================================================
+
+CREATE EXTENSION IF NOT EXISTS vector;

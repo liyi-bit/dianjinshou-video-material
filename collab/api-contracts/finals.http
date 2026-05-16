@@ -1,0 +1,256 @@
+### Module: finals
+### Status: stable
+### Last-updated: 2026-04-12(M2-011 commit B 实装闭环 · curl 48/48 全绿)
+### Related TASK: TASK-M2-011 成品管理(backend · M2-Sprint3)
+### Related migration: V16__finals_schema.sql(本 TASK 新建)
+### Related docs: 开发计划书 修订 8(442-488 行)· ER 图(2860-2865 行)· A7(2664-2711 行)
+### Related spike: collab/spikes/2026-04-12-m2-011-finals-schema-and-crud-design.md
+#
+# Owner: backend
+#
+# 背景:
+#   - M2-Sprint3 核心 backend TASK · finals 数据表 + 7 端点 CRUD
+#   - **复用 asset 上传基建**(finals.video_asset_id FK → asset.id)· 零新增上传路径
+#   - 剪辑师流程:POST /api/v1/assets/upload-init → chunk → complete 拿 asset.id
+#               → POST /api/v1/finals 带 videoAssetId 建 finals · draft
+#   - 状态机:draft → pending_review → approved/rejected → (rejected 态 PUT 自动回 draft)
+#   - 推迟至 M3+:published / archived 流转 · archive 端点
+#
+# 权限(零新增 · V2 seed 已有):
+#   - final:upload · org_admin / ws_admin / creator / editor
+#   - review:submit · org_admin / ws_admin / creator(editor 无)
+#
+# 错误码(本 TASK 新增 4 个 · 连号从 400021 / 404012):
+#   - 404012 FINAL_NOT_FOUND
+#   - 400021 FINAL_VIDEO_ASSET_INVALID
+#   - 400022 FINAL_STATUS_NOT_EDITABLE
+#   - 400023 FINAL_SCRIPT_NOT_FOUND
+#
+# 租户隔离:
+#   - finals 表 · @TenantScoped(table="f", force=true) · super admin 也受 workspace 隔离
+#   - final_asset_usage · 不走 @TenantScoped,service 层先 load finals 再查 usage(间接隔离)
+#   - 跨租户一律归 404012 · F5
+#
+# 与 M2-007 审核的关系:
+#   - submit-review 调 ReviewService.createReviewForFinal 写 review 行
+#   - review.target_type='final' · review.target_id=finals.id
+#   - finals.current_review_id 冗余指向最新 review(UI 列表加载快)
+#   - M2-009 成片审核 UI 用 /api/v1/reviews/{id} 详情 + /api/v1/reviews/comments 批注(复用 M2-007)
+#
+###
+
+@baseUrl = http://localhost:8080
+@wsToken = replaceMeAfterSwitchWorkspace
+
+
+### ---------- 1. POST /api/v1/finals · 创建成品(draft) ----------
+# 权限:final:upload
+#
+# 前置条件:
+#   - videoAssetId 对应的 asset 必须存在且属于当前 workspace,否则 400021
+#   - scriptId 若非 null 则必须对应存在的 script,否则 400023
+#   - coverAssetId 若非 null 则必须属于当前 workspace(否则归 400021)
+#
+# 服务端行为:
+#   1. 校验 video/cover/script 租户归属
+#   2. INSERT finals 行(final_id = FIN-YYYY-MM-XXXXX · status=draft)
+#   3. 冗余 duration_seconds ← asset.duration
+#   4. 若 usedAssetIds 非空 · 批量 INSERT final_asset_usage(source='script' 默认)
+#   5. 若 scriptId + script.current_version 可得 · 冗余 script_version
+#
+# Body(CreateFinalsRequest):
+#   title:            string    required · 1-500
+#   description?:     string    optional · TEXT
+#   scriptId?:        number    optional · 关联脚本
+#   videoAssetId:     number    required · FK asset
+#   coverAssetId?:    number    optional · 封面图 asset
+#   usedAssetIds?:    number[]  optional · 修订 8 素材引用列表 · 去重后批量写
+POST {{baseUrl}}/api/v1/finals
+Authorization: Bearer {{wsToken}}
+Content-Type: application/json
+
+{
+  "title": "种植牙科普第01期",
+  "description": "10 分钟成片 · 覆盖日常保健",
+  "scriptId": 123,
+  "videoAssetId": 456,
+  "coverAssetId": 789,
+  "usedAssetIds": [1, 2, 3]
+}
+
+# Response 200(FinalsDetailDTO 简化 · 见 3 号):
+# {
+#   "code": 0,
+#   "data": {
+#     "id": 1,
+#     "finalId": "FIN-2026-04-XXXXX",
+#     "title": "种植牙科普第01期",
+#     "status": "draft",
+#     "videoAssetId": 456,
+#     "scriptId": 123,
+#     "scriptVersion": "v2.0",
+#     "durationSeconds": 585,
+#     "currentReviewId": null,
+#     "publishCount": 0,
+#     "createdAt": "2026-04-12T10:00:00Z"
+#   }
+# }
+
+
+### ---------- 2. GET /api/v1/finals · 列表(分页 + 筛选) ----------
+# 权限:final:upload(读取类 · 但 service 层按 role 做 F5 scope filter)
+#
+# Query 参数:
+#   status?:     string    draft|pending_review|approved|rejected|published|archived 单值
+#   scriptId?:   number    按脚本筛(同一个脚本下所有成品 · 例如脚本详情页"关联成品"tab)
+#   creatorId?:  number    按作者筛(通常前端用 mine 语义时传 current userId)
+#   keyword?:    string    title ILIKE %...%
+#   page?:       number    默认 1
+#   size?:       number    默认 30 · 上限 200
+#   sort?:       string    默认 updatedAt:desc · 白名单 updatedAt/createdAt/title
+#
+# Response data:PageResult<FinalsListItemDTO>
+#
+#   FinalsListItemDTO:
+#     id:                number
+#     finalId:           string (FIN-YYYY-MM-XXXXX)
+#     title:             string
+#     status:            "draft"|"pending_review"|"approved"|"rejected"|"published"|"archived"
+#     scriptId:          number | null
+#     scriptVersion:     string | null
+#     videoAssetId:      number
+#     coverUrl:          string | null       ← presigned(TTL 600s)
+#     durationSeconds:   number | null
+#     currentReviewId:   number | null
+#     publishCount:      number
+#     createdBy:         { id: number, name: string }
+#     createdAt:         ISO8601
+#     updatedAt:         ISO8601
+#
+# F5 creator/editor 守:无 admin 权限时,强制 creatorId=currentUserId(跨人 → 空列表)
+GET {{baseUrl}}/api/v1/finals?page=1&size=30&status=draft&sort=updatedAt:desc
+Authorization: Bearer {{wsToken}}
+
+
+### ---------- 3. GET /api/v1/finals/{id} · 详情(含素材引用) ----------
+# 权限:final:upload + F5 守护
+#
+# 跨租户 / 跨用户(无 admin) → 404012
+#
+# Response data(FinalsDetailDTO):
+#   id, finalId, orgId, workspaceId, title, description
+#   scriptId, scriptVersion, scriptTitle(JOIN)
+#   videoAssetId, videoUrl(presigned), videoFormat(mp4/mov...)
+#   coverAssetId, coverUrl(presigned) | null
+#   durationSeconds
+#   status, currentReviewId, publishedAt, publishCount
+#   createdBy: { id, name }
+#   createdAt, updatedAt
+#   usedAssets: FinalsUsedAssetDTO[]           ← 嵌入,不分页
+#
+#   FinalsUsedAssetDTO:
+#     id:             number  (final_asset_usage.id)
+#     assetId:        number
+#     assetCode:      string  (asset.asset_id · AST-YYYY-MM-XXXXX)
+#     title:          string
+#     thumbnailUrl:   string | null (presigned)
+#     duration:       number | null
+#     source:         "script" | "manual" | "auto"
+#     usageCreatedAt: ISO8601
+GET {{baseUrl}}/api/v1/finals/1
+Authorization: Bearer {{wsToken}}
+
+
+### ---------- 4. PUT /api/v1/finals/{id} · 更新元数据 ----------
+# 权限:final:upload + creator/editor 仅自己的
+#
+# 约束:
+#   - 只允许 status in (draft, rejected) · 否则 400022
+#   - 不可改 videoAssetId(换视频需 DELETE 重建)
+#   - rejected 态更新成功后,自动回到 draft(允许剪辑师修改重新提交)
+#
+# Body(UpdateFinalsRequest):
+#   title?:         string    1-500
+#   description?:   string    TEXT
+#   coverAssetId?:  number    nullable(显式传 null 可清空封面)
+#
+# 至少一个字段存在才算合法请求
+PUT {{baseUrl}}/api/v1/finals/1
+Authorization: Bearer {{wsToken}}
+Content-Type: application/json
+
+{
+  "title": "种植牙科普第01期(二次剪辑)",
+  "description": "根据审核意见调整开头 3 秒",
+  "coverAssetId": 790
+}
+
+# Response 200:FinalsDetailDTO(更新后快照)
+
+
+### ---------- 5. DELETE /api/v1/finals/{id} · 软删 ----------
+# 权限:final:upload + creator/editor 仅自己的
+#
+# 约束:
+#   - 只允许 status in (draft, rejected) · 否则 400022
+#   - 软删 is_deleted=TRUE · 硬删留 M3+ 运营后台
+#   - final_asset_usage 不做连带软删(查 detail 时 JOIN 会按 finals.is_deleted 自动过滤)
+#
+# Response: {} · 幂等:再删 404012
+DELETE {{baseUrl}}/api/v1/finals/1
+Authorization: Bearer {{wsToken}}
+
+
+### ---------- 6. POST /api/v1/finals/{id}/submit-review · 提交审核 ----------
+# 权限:review:submit(与 script 的 submit-review 平行)
+#
+# 约束:
+#   - 只允许 status=draft · 否则 400022
+#   - reviewerId 可选 · 若提供需存在当前 workspace · 否则 400020(REVIEW_NOT_ASSIGNED 复用)
+#
+# 服务端行为(事务):
+#   1. 改 finals.status = 'pending_review'
+#   2. 调 ReviewService.createReviewForFinal(finalId, finalBizId, scriptVersion, reviewerId, urgency, note)
+#      → INSERT review 行 · target_type='final' · target_id=finals.id · 返 review 业务码
+#   3. 回写 finals.current_review_id
+#
+# Body(复用 script 模块的 SubmitReviewRequest · 字段形状一致):
+#   reviewerId?:        number     可选 · 提交时同步分派
+#   urgency?:           "low"|"normal"|"high"   默认 "normal"
+#   note?:              string     ≤ 500 · 提交附言
+#   notifyViaFeishu?:   boolean    M2-012 前 ignored
+POST {{baseUrl}}/api/v1/finals/1/submit-review
+Authorization: Bearer {{wsToken}}
+Content-Type: application/json
+
+{
+  "reviewerId": 2,
+  "urgency": "high",
+  "note": "请重点看一下 3 秒钩子",
+  "notifyViaFeishu": true
+}
+
+# Response 200(SubmitFinalReviewResponseDTO):
+# {
+#   "code": 0,
+#   "data": {
+#     "id": 1,
+#     "finalId": "FIN-2026-04-XXXXX",
+#     "status": "pending_review",
+#     "reviewId": "REV-2026-04-XXXXX",      ← M2-007 真值
+#     "submittedAt": "2026-04-12T10:35:00Z"
+#   }
+# }
+
+
+### ---------- 7. GET /api/v1/finals/{id}/assets · 素材引用列表 ----------
+# 权限:final:upload + F5 守护
+#
+# 语义:
+#   - 与 detail 里嵌入的 usedAssets **同源**(都查 final_asset_usage)
+#   - 独立端点存在意义:(a) 列表页"批量加载使用情况" batch 调用 · (b) M3 扩展 source filter
+#   - 本 TASK 无分页(M2 单成片使用量 < 100)· 返所有 is_deleted=FALSE 的 usage 行
+#
+# Response data: FinalsUsedAssetDTO[](见 3 号)
+GET {{baseUrl}}/api/v1/finals/1/assets
+Authorization: Bearer {{wsToken}}

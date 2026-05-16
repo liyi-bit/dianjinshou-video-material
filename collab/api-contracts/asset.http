@@ -1,0 +1,97 @@
+###
+# asset.http · 素材查询契约(列表 M1-007 / 上传 M1-008 / 详情 M1-010 扩展)
+#
+# Status: stable(列表 + 详情;上传走 asset-upload.http)
+# Owner: backend
+# Related TASK: TASK-M1-007(列表) / TASK-M1-008(上传) / TASK-M1-010(详情扩展,fe→be 请求)
+# Last updated: 2026-04-11 (新增详情端点 GET /assets/{id},10/10 curl 全绿,F5 跨租户 404005,D6 字段守)
+#
+# 背景:
+#   - 字段对齐「补齐 A3」(计划书 2519-2554 行),但 **analyzeStatus 改为
+#     analysisStatus**(D6 命名陷阱,CLAUDE.md §5 优先级高于 A3 示例)
+#   - M1-007 只实现列表查询;详情面板、上传、删除走 M1-008 / M1-010
+#   - 权限:已 switch-workspace 即可读,无需额外 @RequirePermission
+#   - 租户隔离:TenantSqlRewriter 自动注入
+#     asset.org_id = ? AND asset.workspace_id = ?
+###
+
+@baseUrl = http://localhost:8080
+@wsToken = replaceMeAfterSwitchWorkspace
+
+### ---------- 1. GET /api/v1/assets · 素材列表查询(A3) ----------
+# Query 参数:
+#   libraryId:  number   required  限定当前素材库
+#   folderId:   number?  optional  限定文件夹(null = 全部根)
+#   page:       number?  optional  默认 1
+#   size:       number?  optional  默认 30,上限 200
+#   sort:       string?  optional  形如 "createdAt:desc" / "rating:desc"
+#                                  字段白名单:createdAt / rating / duration / fileSize
+#   tags:       string?  optional  逗号分隔,如 "云南养老,避寒"。匹配任意一个(OR)
+#   ratingMin:  number?  optional  0..5
+#   view:       string?  optional  grid/list/waterfall,仅前端提示,后端不用
+#
+# Response data:PageResult<AssetListItemDTO>
+#   PageResult:
+#     items:    AssetListItemDTO[]
+#     total:    number
+#     page:     number
+#     pageSize: number
+#
+#   AssetListItemDTO(字段严格对齐 A3,但 D6):
+#     id:              number
+#     assetId:         string (AST-YYYY-MM-NNNNN)
+#     title:           string
+#     description:     string | null
+#     thumbnailUrl:    string | null
+#     duration:        number        (秒)
+#     resolution:      string        (如 "1080x1920")
+#     fileSize:        number        (字节)
+#     format:          string
+#     rating:          number        (0.0 - 5.0)
+#     tags:            string[]
+#     analysisStatus:  "pending" | "analyzing" | "done" | "failed"   ← D6
+#     reviewStatus:    "not_analyzed" | "analyzing" | "analyzed" | "highlight"
+#     sourceType:      "upload" | "plugin" | "url" | "watch_dir"
+#     sourceUrl:       string | null
+#     createdBy:       { id: number, name: string }
+#     createdAt:       ISO8601
+GET {{baseUrl}}/api/v1/assets?libraryId=1&page=1&size=30&sort=createdAt:desc
+Authorization: Bearer {{wsToken}}
+
+### ---------- 2. 带 folder + 标签 + 评分过滤的复合查询 ----------
+GET {{baseUrl}}/api/v1/assets?libraryId=1&folderId=1&tags=云南养老&ratingMin=4&sort=rating:desc
+Authorization: Bearer {{wsToken}}
+
+### ---------- 3. GET /api/v1/assets/{id} · 素材详情(M1-010,fe→be 请求) ----------
+# 路径参数:id(数字主键 id,不是 assetId 业务码)
+# 权限:已 switch-workspace 即可读
+# 租户隔离:跨租户 / 不存在 → 404005 ASSET_NOT_FOUND(F5,统一不可区分)
+#
+# Response data:AssetDetailDTO
+#   = AssetListItemDTO 全字段(D6 守:analysisStatus / reviewStatus)
+#   + 详情扩展:
+#     updatedAt:    ISO8601
+#     notes:        string | null              (人工备注,M1 全为 null,M2 上线编辑)
+#     width:        number                     (像素)
+#     height:       number                     (像素)
+#     mimeType:     string                     (从 format 推:mp4→video/mp4 等;video.js src.type)
+#     playbackUrl:  string | null              (MinIO presigned 600s,或 url 导入直接外站直链;
+#                                              storage_url 缺失时为 null)
+#     folderIds:    number[]                   (M1 单元素或空,M3 改造 8 后多元素)
+#     folders:      [{ id, name, path }]       (与 folderIds 同长,M1 单元素或空)
+#
+# 不在 DTO 中(归到后续 milestone):
+#   - videoCodec / audioCodec:DB schema 无对应列,M2+ 增量
+#   - 评论/点赞/收藏/分享 4 项指标:M4 平台数据回流
+#   - 关联产品:M4+ 才有 product 表
+GET {{baseUrl}}/api/v1/assets/1
+Authorization: Bearer {{wsToken}}
+
+### ---------- 3a. 详情:不存在 id → 404005 ----------
+GET {{baseUrl}}/api/v1/assets/99999
+Authorization: Bearer {{wsToken}}
+
+### ---------- 3b. 详情:跨租户 → 404005(F5 不可区分) ----------
+# 用 creator@WS2 token 访问 WS1 的 asset id=1,期望 404005,不是 403
+GET {{baseUrl}}/api/v1/assets/1
+Authorization: Bearer {{wsTokenOtherTenant}}

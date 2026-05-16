@@ -1,0 +1,370 @@
+### Module: script
+### Status: stable
+### Last-updated: 2026-04-11(M2-002 BE 实装闭环 curl 76/76)
+### Related TASK: TASK-M2-002 脚本 CRUD API(M2-Sprint1)
+### Related migration: V14__script_schema.sql(M2-001 已落地)
+### Related docs: 开发计划书 A4 2556-2611 / A5 2613-2637 / 改造 9 2020-2032(状态机)
+#
+# Owner: backend
+#
+# 背景:
+#   - M2-Sprint1 第二个 TASK · 对接 V14 的 script + script_version 两表
+#   - **暂不**实装 review 表(留 M2-006/007)· submit-review 只改 script.status + 写 script_version(source='submit')
+#   - **8 端点**(任务拆分原计划)· 本 TASK 全部覆盖,但 submit-review 部分实装(不返 reviewId)
+#   - **权限零新增**:V2 seed 已预置 script:create / script:edit / script:view(org_admin/ws_admin/creator 全通 · reviewer/editor 只 view)
+#   - **关键守护**:creator 的 script:edit 是「仅自己的」· service 层守 `where created_by = currentUserId` 否则 403001
+#   - **状态机(改造 9)**:draft → pending_review → in_review → approved/conditional/rejected
+#     - PUT/DELETE 只允许 draft(rejected/conditional 走下一轮 M2-006 的「撤回/重新提交」,本 TASK 不做)
+#   - **版本快照**(M2-001 Q3 决策):autoSave=false 且 version 非重复 → 写 script_version(source=manual) · autoSave=true → 仅更新 script · submit-review → 写 script_version(source=submit)
+#
+# 错误码(本 TASK 新增 4 个,连号从 400015 / 404009):
+#   - 404009 SCRIPT_NOT_FOUND
+#   - 400015 SCRIPT_STATUS_NOT_EDITABLE
+#   - 400016 SCRIPT_VERSION_DUPLICATED
+#   - 400017 SCRIPT_TEMPLATE_NOT_FOUND
+#
+# 租户隔离:
+#   - script 表 · @TenantScoped(table="script") SELECT 自动追加 org_id + workspace_id
+#   - script_version 表 · 无 org/workspace 列,service 层先 load script 校验租户再查 version(间接隔离)
+#   - 跨租户一律归并 404009 · F5
+#
+###
+
+@baseUrl = http://localhost:8080
+@wsToken = replaceMeAfterSwitchWorkspace
+
+
+### ---------- 1. GET /api/v1/scripts · 脚本列表(分页 + 筛选) ----------
+# 权限:script:view(已 switch-workspace 即可)
+#
+# Query 参数:
+#   status?:      string    draft|pending_review|in_review|approved|conditional|rejected 单值
+#   creatorId?:   number    「我创建的」筛
+#   category?:    string    分类精确匹配
+#   keyword?:     string    title ILIKE %...%
+#   page?:        number    默认 1
+#   size?:        number    默认 30,上限 200
+#   sort?:        string    默认 "updatedAt:desc" · 白名单:updatedAt/createdAt/title
+#
+# Response data:PageResult<ScriptListItemDTO>
+#
+#   ScriptListItemDTO:
+#     id:              number
+#     scriptId:        string (SCR-YYYY-MM-NNNNN)
+#     title:           string
+#     status:          "draft"|"pending_review"|"in_review"|"approved"|"conditional"|"rejected"
+#     category:        string | null
+#     currentVersion:  string              (e.g. "v1.0")
+#     shotCount:       number
+#     wordCount:       number
+#     totalDuration:   number              (秒)
+#     createdBy:       { id: number, name: string }
+#     createdAt:       ISO8601
+#     updatedAt:       ISO8601
+GET {{baseUrl}}/api/v1/scripts?page=1&size=30&sort=updatedAt:desc
+Authorization: Bearer {{wsToken}}
+
+
+### ---------- 2. POST /api/v1/scripts · 创建脚本(空白起步) ----------
+# 权限:script:create
+#
+# Body(CreateScriptRequest):
+#   title:         string    required · 1-500
+#   category?:     string    optional · UX-07 智能默认值(fe 从 localStorage 取)
+#   templateKey?:  string    optional · 如果走 from-template 用 POST /scripts/from-template,本端点不吃该字段
+#
+# 说明:此端点只创建**空脚本**,shots=[],status=draft,current_version=v1.0
+# Response data:ScriptDetailDTO(见 4 号)
+POST {{baseUrl}}/api/v1/scripts
+Authorization: Bearer {{wsToken}}
+Content-Type: application/json
+
+{
+  "title": "种植牙科普系列 01",
+  "category": "口播"
+}
+
+
+### ---------- 3. POST /api/v1/scripts/from-template · 基于模板创建脚本 ----------
+# 权限:script:create
+#
+# Body(FromTemplateRequest):
+#   templateKey:  string    required · 枚举 koubo_3shot | tandian_5shot | ceping_4shot
+#   title:        string    required
+#   category?:    string    optional(默认按 template 决定)
+#
+# 内置模板(本 TASK 硬编码,M3+ 再考虑后端 DB 存储):
+#   koubo_3shot     · 口播 3 分镜(开场钩子 / 主体 / 结尾)
+#   tandian_5shot   · 探店 5 分镜
+#   ceping_4shot    · 产品测评 4 分镜
+#
+# 错误:
+#   400017 SCRIPT_TEMPLATE_NOT_FOUND · templateKey 不在内置集
+#
+# Response data:ScriptDetailDTO · shots_json 预填模板结构
+POST {{baseUrl}}/api/v1/scripts/from-template
+Authorization: Bearer {{wsToken}}
+Content-Type: application/json
+
+{
+  "templateKey": "koubo_3shot",
+  "title": "种植牙科普 v1"
+}
+
+
+### ---------- 4. GET /api/v1/scripts/{id} · 脚本详情(含 shots) ----------
+# 权限:script:view
+#
+# Response data:ScriptDetailDTO
+#
+#   ScriptDetailDTO:
+#     id:              number
+#     scriptId:        string
+#     title:           string
+#     status:          string
+#     category:        string | null
+#     templateKey:     string | null
+#     currentVersion:  string
+#     shots:           Shot[]           ← 从 shots_json 直出
+#     shotCount:       number
+#     wordCount:       number
+#     totalDuration:   number
+#     createdBy:       { id, name }
+#     createdAt:       ISO8601
+#     updatedAt:       ISO8601
+#
+#   Shot(严格对齐 A4):
+#     index:        number
+#     title?:       string
+#     timeRange?:   string             (e.g. "0:00-0:04")
+#     visual:       string
+#     voiceover:    string
+#     notes?:       string
+#     params:       { duration:number, scene:string, camera:string, sfx:string, props:string }
+#     assetRefs:    [{ assetId:string, range:string, label:string }]
+#
+# 错误:
+#   404009 SCRIPT_NOT_FOUND(跨租户也归并到此)
+GET {{baseUrl}}/api/v1/scripts/102
+Authorization: Bearer {{wsToken}}
+
+
+### ---------- 5. PUT /api/v1/scripts/{id} · 保存脚本(A4) ----------
+# 权限:script:edit(creator 仅自己的 · 跨创建者 403001)
+#
+# Body(UpdateScriptRequest · 对齐 A4):
+#   title:     string           required · 1-500
+#   shots:     Shot[]           required · 可空数组 []
+#   version?:  string           optional · 形如 "v2.0"
+#                                - 若提供且 autoSave=false:作为新版本名写入 script_version(source=manual)
+#                                - 若提供但 autoSave=true:忽略 version 字段,仅更新 script(不写快照)
+#                                - 若 version 已存在(UNIQUE 冲突):400016 SCRIPT_VERSION_DUPLICATED
+#   autoSave:  boolean          optional · 默认 true
+#   category?: string           optional
+#
+# 状态守护:
+#   只允许 script.status='draft' 时 PUT · 非 draft → 400015 SCRIPT_STATUS_NOT_EDITABLE
+#
+# 服务端职责:
+#   1. 校验 status + 校验 creator 权限(creator 仅自己的)
+#   2. 覆盖 title / shots_json / category / current_version(若 version 提供)
+#   3. 重算冗余字段 shot_count/word_count/total_duration
+#   4. 若 autoSave=false 且 version 提供 → 写 script_version 快照
+#   5. 更新 updated_at
+#
+# Response 200 data(SaveResponseDTO · 对齐 A4):
+#   id:             number
+#   scriptId:       string
+#   version:        string            (返回最终 current_version · 若未递增返原值)
+#   savedAt:        ISO8601
+#   wordCount:      number
+#   shotCount:      number
+#   totalDuration:  number
+#
+# 错误:
+#   404009 SCRIPT_NOT_FOUND
+#   400015 SCRIPT_STATUS_NOT_EDITABLE
+#   400016 SCRIPT_VERSION_DUPLICATED
+#   403001 NO_PERMISSION(creator 改别人的)
+#   400001 INVALID_PARAM(Bean Validation)
+PUT {{baseUrl}}/api/v1/scripts/102
+Authorization: Bearer {{wsToken}}
+Content-Type: application/json
+
+{
+  "title": "种植牙科普系列 01",
+  "shots": [
+    {
+      "index": 1,
+      "title": "开场钩子",
+      "timeRange": "0:00-0:04",
+      "visual": "特写牙齿变化前后对比,快速切换 3 次",
+      "voiceover": "你知道吗?90% 的人都不知道种植牙的真相——",
+      "notes": "快剪,BGM 打点,字幕大号黄色",
+      "params": { "duration": 4, "scene": "特写", "camera": "快速切换", "sfx": "BGM节奏点", "props": "" },
+      "assetRefs": [
+        { "assetId": "AST-2026-04-00891", "range": "0:04-0:08", "label": "爆点片段" }
+      ]
+    },
+    {
+      "index": 2,
+      "title": "问题引入",
+      "timeRange": "0:04-0:12",
+      "visual": "医院环境全景,医生出场",
+      "voiceover": "很多人想做种植牙,但被网上的各种说法吓退了...",
+      "notes": "",
+      "params": { "duration": 8, "scene": "全景", "camera": "推", "sfx": "", "props": "" },
+      "assetRefs": []
+    }
+  ],
+  "version": "v2.0",
+  "autoSave": false
+}
+
+
+### ---------- 6. DELETE /api/v1/scripts/{id} · 软删脚本 ----------
+# 权限:script:edit(creator 仅自己的)
+#
+# 状态守护:
+#   只允许 status IN ('draft','rejected') · 其他 → 400015 SCRIPT_STATUS_NOT_EDITABLE
+#
+# 操作:is_deleted=true + updated_at=now
+# Response 200 data:{ id, scriptId, deletedAt }
+DELETE {{baseUrl}}/api/v1/scripts/102
+Authorization: Bearer {{wsToken}}
+
+
+### ---------- 7. GET /api/v1/scripts/{id}/versions · 版本历史列表 ----------
+# 权限:script:view
+#
+# Response data:List<ScriptVersionListItemDTO>
+#
+#   ScriptVersionListItemDTO:
+#     id:             number
+#     version:        string
+#     source:         "manual" | "submit"
+#     note:           string | null
+#     shotCount:      number
+#     wordCount:      number
+#     totalDuration:  number
+#     createdBy:      { id, name }
+#     createdAt:      ISO8601
+#
+# 注:不返 shots_json 全文(列表页不需要) · M2-005 若要展开预览再走 GET 单条版本
+# (M2-005 单条版本 GET /versions/{versionId} 留 M2-005 implement 时加)
+GET {{baseUrl}}/api/v1/scripts/102/versions
+Authorization: Bearer {{wsToken}}
+
+
+### ---------- 8. POST /api/v1/scripts/{id}/submit-review · 提交审核(M2-007 补全) ----------
+# 权限:script:edit
+#
+# 2026-04-11 M2-007 补全 · 本端点现在全闭环:
+#   1. 校验 status=draft · 其他 → 400015
+#   2. 校验 creator 权限(creator 仅自己的)
+#   3. script.status = 'pending_review'
+#   4. 写 script_version(source='submit') 快照当前 shots_json
+#   5. **INSERT review 行**(M2-007 · target_type='script' / target_id=scriptPk / urgency / reviewerId / status='pending')
+#   6. 返真 reviewId(业务码 REV-YYYY-MM-XXXXX)
+#   7. **不触发飞书通知**(M2-012 飞书集成 · notifyViaFeishu 接收但 noop)
+#
+# 事务性:M2-007 的 review INSERT 与 script status 更新 + script_version 写入同事务,
+#         失败整体回滚。
+#
+# Body(SubmitReviewRequest · 对齐 A5 字段形状):
+#   reviewerId?:    number          提交时同步分派 · null 则 review.reviewer_id=null(后续 assign)
+#   urgency?:       "low"|"normal"|"high"    默认 "normal"(修订 7 · M2-006 对齐 3 级)
+#   note?:          string(500)     提交附言 · 落 review.note
+#   notifyViaFeishu?: boolean       M2-012 前 ignored
+#   version?:       string          optional · 若提供作为 script_version.version 写入 · 否则自动沿用 current_version
+#
+# Response 200 data(SubmitReviewResponseDTO):
+#   id:            number
+#   scriptId:      string
+#   status:        "pending_review"
+#   version:       string              (快照的 version 值)
+#   submittedAt:   ISO8601
+#   reviewId:      string              ← M2-007 返真值 "REV-2026-04-XXXXX"
+#
+# 错误:
+#   404009 SCRIPT_NOT_FOUND
+#   400015 SCRIPT_STATUS_NOT_EDITABLE · status 非 draft
+#   403001 NO_PERMISSION · creator 改别人的
+POST {{baseUrl}}/api/v1/scripts/102/submit-review
+Authorization: Bearer {{wsToken}}
+Content-Type: application/json
+
+{
+  "reviewerId": 1002,
+  "urgency": "normal",
+  "note": "请重点看一下开场钩子",
+  "notifyViaFeishu": true
+}
+
+
+### ---------- 9. POST /api/v1/scripts/{id}/shots/{shotIndex}/preview-frame · 上传分镜预览帧 (V43) ----------
+# 权限:script:edit
+# 用途:手动上传一张图片作为分镜预览帧(AI 生成脚本不返回图片 · UI 预留槽位从这里填)
+#
+# Path:
+#   id:          number    脚本 ID
+#   shotIndex:   number    分镜序号(1-based,对应 shots_json 数组索引 + 1)
+#
+# Body(multipart/form-data):
+#   file: 图片(image/jpeg | image/png | image/webp,≤5MB)
+#
+# Response 200 data(ShotPreviewsMap):
+#   { "1": "http://minio/…/preview.jpg", "2": "http://minio/…/preview.png" }
+#   返回整个 {shotIndex(string): previewUrl(string)} 映射,前端覆盖本地缓存。
+#
+# 错误:
+#   400001 INVALID_PARAM · file 缺失或空
+#   400033 SHOT_PREVIEW_INVALID_FORMAT · 非 JPG/PNG/WebP 或 > 5MB
+#   400034 SHOT_INDEX_OUT_OF_RANGE · shotIndex 超出 shots_json 范围
+#   404009 SCRIPT_NOT_FOUND
+#   500011 SHOT_PREVIEW_UPLOAD_FAILED · 对象存储失败
+POST {{baseUrl}}/api/v1/scripts/102/shots/1/preview-frame
+Authorization: Bearer {{wsToken}}
+Content-Type: multipart/form-data; boundary=----ReelsBoundary
+
+------ReelsBoundary
+Content-Disposition: form-data; name="file"; filename="cover.jpg"
+Content-Type: image/jpeg
+
+< ./cover.jpg
+------ReelsBoundary--
+
+
+### ---------- 10. POST /api/v1/scripts/{id}/shots/{shotIndex}/preview-frame/extract · 从关联素材自动抽帧 (V43) ----------
+# 权限:script:edit
+# 用途:对已引用素材的分镜,在 assetRefs[0].range 起点用 FFmpeg 抽一帧作预览
+#
+# Path:
+#   id:          number    脚本 ID
+#   shotIndex:   number    分镜序号(1-based)
+#
+# Body: 空
+#
+# Response 200 data: 同 #9(ShotPreviewsMap)
+#
+# 错误:
+#   400034 SHOT_INDEX_OUT_OF_RANGE
+#   400035 SHOT_PREVIEW_ASSET_MISSING · shot.assetRefs 空 / 素材已删 / 不属于当前租户
+#   404009 SCRIPT_NOT_FOUND
+#   500011 SHOT_PREVIEW_UPLOAD_FAILED
+#   500012 SHOT_PREVIEW_EXTRACT_FAILED · FFmpeg 执行失败
+POST {{baseUrl}}/api/v1/scripts/102/shots/1/preview-frame/extract
+Authorization: Bearer {{wsToken}}
+
+
+### ---------- 11. DELETE /api/v1/scripts/{id}/shots/{shotIndex}/preview-frame · 清除预览帧 (V43) ----------
+# 权限:script:edit
+# 用途:移除分镜预览帧 · 仅清 shot_previews JSONB 的对应 key,对象存储里的图不同步删(孤儿 OK)
+#
+# Response 200 data: 移除后的 ShotPreviewsMap
+#
+# 错误:
+#   400034 SHOT_INDEX_OUT_OF_RANGE
+#   404009 SCRIPT_NOT_FOUND
+DELETE {{baseUrl}}/api/v1/scripts/102/shots/1/preview-frame
+Authorization: Bearer {{wsToken}}

@@ -1,0 +1,32 @@
+{
+  "manifest_version": 3,
+  "name": "点金手内容岛",
+  "version": "0.3.1",
+  "description": "点金手内容岛浏览器插件 · 抖音/小红书/B站视频一键入库",
+  "action": {
+    "default_popup": "src/popup/index.html",
+    "default_title": "点金手内容岛"
+  },
+  "background": {
+    "service_worker": "src/background/service-worker.ts",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["src/content/main-world-hook.ts"],
+      "run_at": "document_start",
+      "world": "MAIN",
+      "all_frames": false
+    },
+    {
+      "matches": ["<all_urls>"],
+      "js": ["src/content/detector.ts"],
+      "css": ["src/content/detector.css"],
+      "run_at": "document_idle",
+      "all_frames": false
+    }
+  ],
+  "permissions": ["activeTab", "storage", "scripting", "tabs"],
+  "host_permissions": ["<all_urls>"]
+}

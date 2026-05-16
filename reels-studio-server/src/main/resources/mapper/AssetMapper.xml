@@ -1,0 +1,207 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.reels.module.asset.mapper.AssetMapper">
+
+    <!--
+        A3 素材列表查询。TenantSqlInterceptor 会自动追加
+        asset.org_id = ? AND asset.workspace_id = ?
+    -->
+    <select id="listByQuery" resultType="com.reels.module.asset.entity.AssetListRow">
+        SELECT asset.id            AS id,
+               asset.asset_id      AS assetId,
+               asset.title         AS title,
+               asset.description   AS description,
+               asset.thumbnail_url AS thumbnailUrl,
+               asset.duration      AS duration,
+               asset.resolution    AS resolution,
+               asset.file_size     AS fileSize,
+               asset.format        AS format,
+               asset.rating        AS rating,
+               asset.tags          AS tags,
+               asset.analysis_status AS analysisStatus,
+               asset.transcript_status AS transcriptStatus,
+               asset.review_status   AS reviewStatus,
+               asset.source_type   AS sourceType,
+               asset.source_url    AS sourceUrl,
+               asset.like_count    AS likeCount,
+               asset.comment_count AS commentCount,
+               asset.author_name   AS authorName,
+               asset.download_count AS downloadCount,
+               asset.created_by    AS createdById,
+               ua.display_name     AS createdByName,
+               asset.created_at    AS createdAt
+          FROM asset
+          LEFT JOIN user_account ua ON ua.id = asset.created_by
+         WHERE asset.library_id = #{libraryId}
+        <!-- 回收站视图 vs 正常视图 -->
+        <choose>
+          <when test="showDeleted">AND asset.is_deleted = TRUE</when>
+          <otherwise>AND asset.is_deleted = FALSE</otherwise>
+        </choose>
+        <if test="folderPath != null">
+           AND EXISTS (
+             SELECT 1 FROM folder f
+              WHERE f.id = asset.folder_id
+                AND (f.path = #{folderPath} OR f.path LIKE CONCAT(#{folderPath}, '/%'))
+           )
+        </if>
+        <if test="keyword != null and keyword != ''">
+           AND (asset.title ILIKE CONCAT('%', #{keyword}, '%')
+             OR asset.description ILIKE CONCAT('%', #{keyword}, '%'))
+        </if>
+        <if test="ratingMin != null">
+           AND asset.rating &gt;= #{ratingMin}
+        </if>
+        <if test="tagArray != null and tagArray.length > 0">
+           AND asset.tags &amp;&amp; #{tagArray,jdbcType=ARRAY,typeHandler=com.reels.common.typehandler.StringArrayTypeHandler}
+        </if>
+        <if test="untaggedOnly">
+           AND asset.tags = '{}'
+        </if>
+        <if test="reviewStatuses != null and reviewStatuses.length > 0">
+           AND asset.review_status IN
+           <foreach item="s" collection="reviewStatuses" open="(" separator="," close=")">#{s}</foreach>
+        </if>
+        <if test="recentDays != null">
+           AND asset.created_at &gt;= NOW() - make_interval(days => #{recentDays})
+        </if>
+         ORDER BY
+         <choose>
+           <when test='"rating".equals(sortColumn)'>    asset.rating    </when>
+           <when test='"duration".equals(sortColumn)'>  asset.duration  </when>
+           <when test='"fileSize".equals(sortColumn)'>  asset.file_size </when>
+           <otherwise>                                   asset.created_at </otherwise>
+         </choose>
+         <choose>
+           <when test='"asc".equals(sortDir)'> ASC </when>
+           <otherwise>                          DESC </otherwise>
+         </choose>
+         LIMIT #{limit} OFFSET #{offset}
+    </select>
+
+    <!--
+        快捷筛选各项计数。PostgreSQL FILTER 语法,一条语句出 7 个数字。
+        TenantSqlInterceptor 自动追加 asset.org_id / asset.workspace_id。
+    -->
+    <select id="countByFilters" resultType="com.reels.module.asset.dto.FilterCountsDTO">
+        <!-- V29 · 四状态互斥:untagged / pendingReview / reviewed / highlight 都走 review_status,
+             彼此不重合。reviewed 不再包含 highlight。 -->
+        SELECT
+            COUNT(*) FILTER (WHERE NOT is_deleted)                                                   AS "all",
+            COUNT(*) FILTER (WHERE NOT is_deleted AND review_status = 'untagged')                   AS untagged,
+            COUNT(*) FILTER (WHERE NOT is_deleted AND review_status IN ('not_analyzed','analyzing')) AS "pendingReview",
+            COUNT(*) FILTER (WHERE NOT is_deleted AND review_status = 'analyzed')                   AS reviewed,
+            COUNT(*) FILTER (WHERE NOT is_deleted AND review_status = 'highlight')                  AS highlight,
+            COUNT(*) FILTER (WHERE NOT is_deleted AND created_at &gt;= NOW() - INTERVAL '7 days')   AS recent,
+            COUNT(*) FILTER (WHERE is_deleted)                                                       AS trash
+          FROM asset
+         WHERE asset.library_id = #{libraryId}
+    </select>
+
+    <!--
+        GET /api/v1/assets/{id} 详情查询。
+        TenantSqlInterceptor 自动追加 asset.org_id / asset.workspace_id 双字段过滤,
+        跨租户 id 访问 → 空集 → service 抛 404005,信息不可区分。
+    -->
+    <select id="findDetailById" resultType="com.reels.module.asset.entity.AssetDetailRow">
+        SELECT asset.id              AS id,
+               asset.asset_id        AS assetId,
+               asset.title           AS title,
+               asset.description     AS description,
+               asset.notes           AS notes,
+               asset.thumbnail_url   AS thumbnailUrl,
+               asset.storage_url     AS storageUrl,
+               asset.duration        AS duration,
+               asset.width           AS width,
+               asset.height          AS height,
+               asset.resolution      AS resolution,
+               asset.file_size       AS fileSize,
+               asset.format          AS format,
+               asset.rating          AS rating,
+               asset.tags            AS tags,
+               asset.analysis_status AS analysisStatus,
+               asset.transcript_status AS transcriptStatus,
+               asset.review_status   AS reviewStatus,
+               asset.source_type     AS sourceType,
+               asset.source_url      AS sourceUrl,
+               asset.created_by      AS createdById,
+               ua.display_name       AS createdByName,
+               asset.video_codec     AS videoCodec,
+               asset.audio_codec     AS audioCodec,
+               asset.analysis_level  AS analysisLevel,
+               asset.srt_content     AS srtContent,
+               asset.like_count        AS likeCount,
+               asset.comment_count     AS commentCount,
+               asset.share_count       AS shareCount,
+               asset.favorite_count    AS favoriteCount,
+               asset.play_count        AS playCount,
+               asset.author_name       AS authorName,
+               asset.author_id         AS authorId,
+               asset.author_avatar_url AS authorAvatarUrl,
+               asset.published_at      AS publishedAt,
+               asset.download_count    AS downloadCount,
+               asset.created_at      AS createdAt,
+               asset.updated_at      AS updatedAt,
+               folder.id             AS folderId,
+               folder.name           AS folderName,
+               folder.path           AS folderPath
+          FROM asset
+          LEFT JOIN user_account ua ON ua.id = asset.created_by
+          LEFT JOIN folder         ON folder.id = asset.folder_id AND folder.is_deleted = FALSE
+         WHERE asset.id = #{id}
+           AND asset.is_deleted = FALSE
+    </select>
+
+    <select id="countByQuery" resultType="long">
+        SELECT COUNT(*)
+          FROM asset
+         WHERE asset.library_id = #{libraryId}
+        <choose>
+          <when test="showDeleted">AND asset.is_deleted = TRUE</when>
+          <otherwise>AND asset.is_deleted = FALSE</otherwise>
+        </choose>
+        <if test="folderPath != null">
+           AND EXISTS (
+             SELECT 1 FROM folder f
+              WHERE f.id = asset.folder_id
+                AND (f.path = #{folderPath} OR f.path LIKE CONCAT(#{folderPath}, '/%'))
+           )
+        </if>
+        <if test="keyword != null and keyword != ''">
+           AND (asset.title ILIKE CONCAT('%', #{keyword}, '%')
+             OR asset.description ILIKE CONCAT('%', #{keyword}, '%'))
+        </if>
+        <if test="ratingMin != null">
+           AND asset.rating &gt;= #{ratingMin}
+        </if>
+        <if test="tagArray != null and tagArray.length > 0">
+           AND asset.tags &amp;&amp; #{tagArray,jdbcType=ARRAY,typeHandler=com.reels.common.typehandler.StringArrayTypeHandler}
+        </if>
+        <if test="untaggedOnly">
+           AND asset.tags = '{}'
+        </if>
+        <if test="reviewStatuses != null and reviewStatuses.length > 0">
+           AND asset.review_status IN
+           <foreach item="s" collection="reviewStatuses" open="(" separator="," close=")">#{s}</foreach>
+        </if>
+        <if test="recentDays != null">
+           AND asset.created_at &gt;= NOW() - make_interval(days => #{recentDays})
+        </if>
+    </select>
+
+    <!--
+        素材元数据更新(title / notes 白名单)。null 字段跳过。
+        TenantSqlInterceptor 不改写 UPDATE,调用方必须先做租户校验。
+    -->
+    <update id="updateMeta">
+        UPDATE asset
+        <set>
+            <if test="title != null">title = #{title},</if>
+            <if test="notes != null">notes = #{notes},</if>
+            updated_at = NOW()
+        </set>
+        WHERE id = #{id} AND is_deleted = FALSE
+    </update>
+
+</mapper>

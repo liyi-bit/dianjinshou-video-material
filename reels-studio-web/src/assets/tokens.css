@@ -1,0 +1,255 @@
+/* ============================================================
+ * Reels Studio · Design Tokens · Gold Edition (v4.0)
+ * ------------------------------------------------------------
+ * 从 "Apple Blue" 迁移至 "Champagne Gold" 顶级视觉
+ * 基调：沉香黑底 · 香槟金主 · 古铜金辅 · 象牙白背景
+ *
+ * 原则：
+ *   1. 所有变量保持与旧版同名,确保下游组件零改动
+ *   2. 语义色(success/warning/danger)保持苹果绿橙红,不触碰色盲友好约束
+ *   3. 新增金属渐变变量 --grad-gold-* 用于登录页/logo 等品牌时刻
+ * ============================================================ */
+
+:root {
+  /* ---------- 表面与边框 ---------- */
+  --c-bg:          #FAF8F3;   /* 象牙白,微暖基调,替代冷灰 #F5F5F7 */
+  --c-surface:     #FFFFFF;   /* 卡片白,维持 */
+  --c-surface-2:  #FBF9F3;    /* 卡片次表面,带一丝金色 tint */
+  --c-border:      #E8E2D0;   /* 米驼色分隔线,替代 #E5E5EA */
+  --c-border-2:    #D6CDB0;   /* 较重分隔,替代 #D1D1D6 */
+  --c-border-soft: #F3EFE4;   /* 极细分隔线 */
+  --c-video-bg:    #0A0908;   /* 视频底色,微暖黑 */
+
+  /* ---------- 深色装饰底(顶栏/登录页/强调条等) ---------- */
+  --c-ink:         #1A1611;   /* 沉香黑,近黑带棕,顶栏主底色 */
+  --c-ink-2:       #2A241B;   /* 沉香黑次级,分层用 */
+  --c-ink-3:       #3D3628;   /* 深棕调,分隔条 */
+  --c-ink-text:    #F5EDD6;   /* 深色背景下的文字,米金色 */
+  --c-ink-text-2:  #C9B98A;   /* 深色背景下的次级文字 */
+
+  /* ---------- 文本 ---------- */
+  --c-text:       #1C1A15;    /* 主文本,比纯黑更温润 */
+  --c-text-2:     #6E6654;    /* 次级文本,棕灰 */
+  --c-text-3:     #9C9480;    /* 辅助文本 */
+
+  /* ---------- 品牌主色(金色) ---------- */
+  --c-primary:       #D4AF37; /* 香槟金,品牌主色 */
+  --c-primary-hover: #E6C558; /* 亮金,hover 时更活泼 */
+  --c-primary-deep:  #A8862B; /* 古铜金,文字/图标用的深色金 */
+  --c-primary-bg:    #FBF3D9; /* 极淡金背景,用于选中态/badge 底 */
+
+  /* ---------- 语义状态(保持苹果标准色,避免色盲歧义) ---------- */
+  --c-success:    #2FA95A;    /* 微降饱和的绿,与金色更协调 */
+  --c-warning:    #E89200;    /* 深橙,让金与橙有区分度 */
+  --c-danger:     #D93B30;    /* 深红,与金色对比度足 */
+  --c-info:       #2C7BC4;    /* 靛蓝,信息蓝 */
+  --c-success-bg: rgba(47, 169, 90, 0.10);
+  --c-warning-bg: rgba(232, 146, 0, 0.10);
+  --c-danger-bg:  rgba(217, 59, 48, 0.10);
+  --c-overlay-strong: rgba(26, 22, 17, 0.55); /* 暖色遮罩,替代纯黑 */
+
+  /* ---------- 强调色(AI/特殊功能) ---------- */
+  --c-purple:   #8B5CF6;      /* AI 相关保留紫,与金不冲突 */
+  --c-pink:     #E11D74;      /* 重点标记 */
+  --c-teal:     #3B9890;      /* 冷色对位,与金形成对比 */
+
+  /* ---------- 圆角 ---------- */
+  --r-sm:  6px;
+  --r-md:  10px;
+  --r-lg:  14px;
+  --r-xl:  20px;
+
+  /* ---------- 间距(4 的倍数) ---------- */
+  --s-1:   4px;
+  --s-2:   8px;
+  --s-3:   12px;
+  --s-4:   16px;
+  --s-5:   20px;
+  --s-6:   24px;
+  --s-8:   32px;
+  --s-10:  40px;
+  --s-12:  48px;
+  --s-20:  80px;
+
+  /* ---------- 字号 ---------- */
+  --fs-11: 11px;
+  --fs-12: 12px;
+  --fs-13: 13px;
+  --fs-14: 14px;
+  --fs-15: 15px;
+  --fs-17: 17px;
+  --fs-19: 19px;
+  --fs-22: 22px;
+  --fs-28: 28px;
+  --fs-34: 34px;
+
+  /* ---------- 阴影(金色风:更温暖的投影) ---------- */
+  --sh-1: 0 1px 2px rgba(70, 50, 20, 0.05);
+  --sh-2: 0 2px 8px rgba(70, 50, 20, 0.07);
+  --sh-3: 0 4px 16px rgba(70, 50, 20, 0.10);
+  --sh-4: 0 8px 32px rgba(70, 50, 20, 0.14);
+
+  /* ---------- 交互辉光(金色风核心视觉签名) ---------- */
+  --sh-focus:        0 0 0 3px rgba(212, 175, 55, 0.22);
+  --sh-primary-glow: 0 4px 16px rgba(212, 175, 55, 0.45),
+                     0 1px 3px rgba(168, 134, 43, 0.30);
+  --sh-danger-glow:  0 4px 16px rgba(217, 59, 48, 0.35);
+  --sh-logo-glow:    0 8px 28px rgba(212, 175, 55, 0.38),
+                     0 2px 6px rgba(168, 134, 43, 0.25);
+
+  /* ---------- 半透明叠色 ---------- */
+  --c-overlay-soft:   rgba(168, 134, 43, 0.06);  /* 侧边栏 hover(金色 tint) */
+  --c-overlay-medium: rgba(168, 134, 43, 0.10);  /* 计数徽章底 */
+  --c-overlay-strong: rgba(26, 22, 17, 0.55);    /* dialog backdrop */
+  --c-danger-bg:      rgba(217, 59, 48, 0.08);
+  --c-success-bg:     rgba(47, 169, 90, 0.10);
+  --c-warning-bg:     rgba(232, 146, 0, 0.10);
+  --c-purple-bg:      rgba(139, 92, 246, 0.10);
+  --c-primary-tint:   rgba(212, 175, 55, 0.22);  /* selection/强 hover */
+  --c-primary-area-top:    rgba(212, 175, 55, 0.28);  /* ECharts 区域填充上沿 */
+  --c-primary-area-bottom: rgba(212, 175, 55, 0.02);  /* ECharts 区域填充下沿 */
+
+  /* ---------- 金属渐变(品牌时刻专用,不要滥用) ---------- */
+  --grad-gold-metal:    linear-gradient(135deg, #E6C558 0%, #D4AF37 50%, #A8862B 100%);
+  --grad-gold-soft:     linear-gradient(135deg, #F5E3A8 0%, #D4AF37 100%);
+  --grad-gold-shine:    linear-gradient(100deg,
+                          #D4AF37 0%,
+                          #F5E3A8 25%,
+                          #FFF6D1 50%,
+                          #F5E3A8 75%,
+                          #D4AF37 100%);  /* 金箔光泽,用于 logo 悬停 */
+  --grad-ink-gold:      linear-gradient(135deg, #1A1611 0%, #2A241B 55%, #3D3628 100%);  /* 登录面板深底 */
+  --grad-hero-gold:     linear-gradient(135deg, #1A1611 0%, #3D3628 45%, #A8862B 100%);  /* 登录面板深底带金色收尾 */
+
+  /* ---------- 字体栈 ---------- */
+  --font-sans: -apple-system, "SF Pro Display", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-mono: "SF Mono", Consolas, monospace;
+  /* 金色风推荐的 display 字体(可选,用于 h-hero) */
+  --font-display: "SF Pro Display", "PingFang SC", "Noto Serif SC", serif;
+
+  /* ---------- 动效 ---------- */
+  --ease-default: cubic-bezier(0.4, 0, 0.2, 1);
+  --dur-fast:     0.15s;
+  --dur-default:  0.2s;
+  --dur-slow:     0.3s;
+
+  /* ---------- 表单控件专用(Tier 2) ---------- */
+  --h-input-sm: 32px;
+  --h-input-md: 40px;
+  --h-input-lg: 44px;
+
+  --sh-inset:        inset 0 1px 0 rgba(255, 252, 235, 0.7), 0 1px 2px rgba(70, 50, 20, 0.04);
+  --sh-inset-hover:  inset 0 1px 0 rgba(255, 252, 235, 0.7), 0 1px 3px rgba(70, 50, 20, 0.06);
+  --sh-danger-focus: 0 0 0 3px rgba(217, 59, 48, 0.18);
+  --sh-menu:         0 4px 24px rgba(70, 50, 20, 0.10), 0 0 0 1px rgba(168, 134, 43, 0.08);
+
+  --c-kbd-bg:     rgba(168, 134, 43, 0.08);
+  --c-kbd-border: rgba(168, 134, 43, 0.14);
+}
+
+/* ============================================================
+ * 全局基础样式
+ * ============================================================ */
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html, body {
+  font-family: var(--font-sans);
+  font-size: var(--fs-14);
+  line-height: 1.5;
+  color: var(--c-text);
+  background: var(--c-bg);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+a {
+  color: var(--c-primary-deep);  /* 正文链接使用深金,可读性更高 */
+  text-decoration: none;
+  transition: color var(--dur-default);
+}
+
+a:hover {
+  color: var(--c-primary);
+}
+
+input, textarea, select, button {
+  font-family: inherit;
+  font-size: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+  border: none;
+  background: transparent;
+}
+
+h1, h2, h3 {
+  letter-spacing: -0.02em;
+  font-weight: 700;
+}
+h1 { font-size: var(--fs-34); }
+h2 { font-size: var(--fs-28); }
+h3 { font-size: var(--fs-22); }
+
+/* 滚动条:金色调 */
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background: rgba(168, 134, 43, 0.25);
+  border-radius: 10px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(168, 134, 43, 0.45);
+  background-clip: padding-box;
+}
+
+::selection {
+  background: rgba(212, 175, 55, 0.28);
+  color: var(--c-text);
+}
+
+/* ============================================================
+ * 金色风可选工具类(新增,不破坏旧类)
+ * ------------------------------------------------------------
+ * 下游组件如需"品牌时刻"视觉,可按需添加这些 class:
+ *   .u-gold-text    金箔渐变文字
+ *   .u-gold-border  金边
+ *   .u-gold-shine   金箔扫光动画(hover 时触发)
+ * ============================================================ */
+
+.u-gold-text {
+  background: var(--grad-gold-metal);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  font-weight: 700;
+}
+
+.u-gold-border {
+  border: 1px solid transparent;
+  background:
+    linear-gradient(var(--c-surface), var(--c-surface)) padding-box,
+    var(--grad-gold-metal) border-box;
+}
+
+@keyframes u-gold-shine-keyframes {
+  0%   { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
+}
+.u-gold-shine:hover {
+  background: var(--grad-gold-shine);
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: u-gold-shine-keyframes 1.8s linear infinite;
+}

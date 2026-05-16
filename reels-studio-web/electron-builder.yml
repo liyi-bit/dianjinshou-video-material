@@ -1,0 +1,31 @@
+appId: com.reels.studio
+productName: Reels Studio
+directories:
+  output: ../reels-studio-release/${version}
+  buildResources: build
+files:
+  - dist/**/*
+  - electron/**/*
+  - package.json
+asar: true
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+  artifactName: ReelsStudio-${version}-win-${arch}.${ext}
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  perMachine: false
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Reels Studio
+mac:
+  target:
+    - target: dmg
+      arch: [arm64, x64]
+  artifactName: ReelsStudio-${version}-mac-${arch}.${ext}
+linux:
+  target:
+    - AppImage
+  artifactName: ReelsStudio-${version}-linux-${arch}.${ext}

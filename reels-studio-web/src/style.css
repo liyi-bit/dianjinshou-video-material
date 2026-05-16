@@ -1,0 +1,8 @@
+/* tokens.css 已统一全局基础样式;此文件只保留 #app 容器尺寸 */
+#app {
+  height: 100%;
+}
+
+html, body {
+  height: 100%;
+}

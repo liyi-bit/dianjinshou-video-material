@@ -1,0 +1,172 @@
+###
+# asset-ai-parse.http · 用户手动触发 AI 解析(调整 4 反转后的唯一 AI 入队入口)
+#
+# Status: stable
+# Owner: backend
+# Related TASK: TASK-M1-019(M1-Adjustments)
+# Last updated: 2026-04-11(新建 + curl 12 条全绿)
+#
+# 背景:
+#   - docs/Reels-Studio-v3_5-最终版-开发计划书.md 调整 4(3158-3267 行)
+#   - collab/plans/M1-Adjustments.md TASK-M1-019
+#   - 调整 4 反转:上传 / URL 导入后不再自动入 P1 队列,统一只跑 P0(ffprobe + 缩略图 + pHash,
+#     零成本零延迟),asset.analysis_status 默认 'not_parsed',用户必须在详情面板
+#     手动触发 P1 / P2 才会进入 AI 深度解析
+#
+# 权限:`ai:use`(V2 权限字典已有,org_admin / ws_admin / reviewer / creator 均持有)
+#       注:M1-Adjustments.md 原文写 `asset:write`,V2 字典无该 key,改用语义等价的 `ai:use`
+# 跨租户:走 TenantSqlInterceptor 自动过滤,跨 workspace 资源 → 404005(F5 守,不返回 403)
+#
+# 错误码:
+#   - 401002 NOT_LOGIN          未登录 / token 过期
+#   - 403001 NO_PERMISSION      已登录但无 asset:write 权限(如 creator 且 role 无 asset:write)
+#   - 403003 WORKSPACE_NOT_INITIALIZED   已登录但未 switch-workspace
+#   - 404005 ASSET_NOT_FOUND    asset 不存在 / 跨租户不可见
+#   - 400001 INVALID_PARAM      assetIds 为空 / id 非数字
+#   - 400005 AI_PARSE_BUSY      该 asset 已有 pending/running 的解析任务(幂等守)
+#   - 400006 AI_PARSE_LEVEL_INVALID   level 非 P1/P2(P0 不允许手动触发)
+#
+# 备注:
+#   - M1-Adjustments.md 原文写「400003 IDEMPOTENT_BUSY」,因 400003 已被 UPLOAD_CHUNK_MISSING
+#     占用,本契约落地为 400005 AI_PARSE_BUSY。契约与后端 ErrorCode.java 保持一致。
+###
+
+@baseUrl = http://localhost:8080
+@wsToken = replaceMeAfterSwitchWorkspace
+
+### ---------- 1. POST /api/v1/assets/{id}/ai-parse · 单条手动触发 ----------
+# body:
+#   { "level": "P1" | "P2" }   默认 "P2"(深度解析)
+# Response 200:
+#   { "code": 0, "data": { "taskId": "AI-TASK-XXXX", "level": "P2", "status": "pending" } }
+
+### 1a · happy path · P2(默认)
+POST {{baseUrl}}/api/v1/assets/12345/ai-parse
+Authorization: Bearer {{wsToken}}
+Content-Type: application/json
+
+{}
+
+### 1b · happy path · 显式 P1
+POST {{baseUrl}}/api/v1/assets/12345/ai-parse
+Authorization: Bearer {{wsToken}}
+Content-Type: application/json
+
+{
+  "level": "P1"
+}
+
+### 1c · 显式 P2
+POST {{baseUrl}}/api/v1/assets/12345/ai-parse
+Authorization: Bearer {{wsToken}}
+Content-Type: application/json
+
+{
+  "level": "P2"
+}
+
+### 1d · level 非法 → 400006
+POST {{baseUrl}}/api/v1/assets/12345/ai-parse
+Authorization: Bearer {{wsToken}}
+Content-Type: application/json
+
+{
+  "level": "P0"
+}
+
+### 1e · 不存在的 assetId → 404005
+POST {{baseUrl}}/api/v1/assets/9999999/ai-parse
+Authorization: Bearer {{wsToken}}
+Content-Type: application/json
+
+{
+  "level": "P2"
+}
+
+### 1f · 跨租户资源(F5 守) → 404005(不是 403)
+# 场景:creator@WS-00002 token 去触发 admin@WS-00001 的 asset
+POST {{baseUrl}}/api/v1/assets/1/ai-parse
+Authorization: Bearer {{creatorWs2Token}}
+Content-Type: application/json
+
+{
+  "level": "P2"
+}
+
+### 1g · 未登录 → 401002
+POST {{baseUrl}}/api/v1/assets/12345/ai-parse
+Content-Type: application/json
+
+{}
+
+### 1h · 已有 running 任务(幂等守) → 400005
+# 先 1a 入队 → 再调一次同 assetId
+POST {{baseUrl}}/api/v1/assets/12345/ai-parse
+Authorization: Bearer {{wsToken}}
+Content-Type: application/json
+
+{}
+
+
+### ---------- 2. POST /api/v1/assets/ai-parse/batch · 批量手动触发 ----------
+# body:
+#   { "assetIds": [1,2,3], "level": "P1" | "P2" }
+# Response 200:
+#   {
+#     "code": 0,
+#     "data": {
+#       "taskIds": ["AI-TASK-...", "AI-TASK-..."],
+#       "queuedAssetIds": [1,2],
+#       "level": "P2",
+#       "queued": 2,
+#       "skipped": 1     // 跨租户 / 不存在的 id 被过滤
+#     }
+#   }
+
+### 2a · happy path · 默认 P2
+POST {{baseUrl}}/api/v1/assets/ai-parse/batch
+Authorization: Bearer {{wsToken}}
+Content-Type: application/json
+
+{
+  "assetIds": [1001, 1002, 1003]
+}
+
+### 2b · 显式 P1
+POST {{baseUrl}}/api/v1/assets/ai-parse/batch
+Authorization: Bearer {{wsToken}}
+Content-Type: application/json
+
+{
+  "assetIds": [1001, 1002],
+  "level": "P1"
+}
+
+### 2c · 空 assetIds → 400001(Bean Validation @NotEmpty)
+POST {{baseUrl}}/api/v1/assets/ai-parse/batch
+Authorization: Bearer {{wsToken}}
+Content-Type: application/json
+
+{
+  "assetIds": []
+}
+
+### 2d · 含跨租户 id → skipped 计数正确
+# creator@WS-00002 提交 [1001, 1] 其中 1 属于 admin@WS-00001 → queued=1, skipped=1
+POST {{baseUrl}}/api/v1/assets/ai-parse/batch
+Authorization: Bearer {{creatorWs2Token}}
+Content-Type: application/json
+
+{
+  "assetIds": [1001, 1],
+  "level": "P2"
+}
+
+### 2e · 全部跨租户 → queued=0, skipped=N
+POST {{baseUrl}}/api/v1/assets/ai-parse/batch
+Authorization: Bearer {{creatorWs2Token}}
+Content-Type: application/json
+
+{
+  "assetIds": [1, 2, 3]
+}

@@ -1,0 +1,225 @@
+###
+# asset-upload.http · 素材分片上传 + URL 导入(A2)
+#
+# Status: stable
+# Owner: backend
+# Related TASK: TASK-M1-008(M1-Sprint2)
+# Last updated: 2026-04-10 (curl 27/27 绿;含 compose + fallback streamConcat)
+#
+# 背景:
+#   - F4 补齐 A2(计划书 2472-2517 行)分片上传契约 JSON
+#   - A1 · URL 导入是永远的兜底,不能被浏览器插件替代
+#   - F3 调整 2:上传完成后入队 ai_parse_task,autoAnalyze=true → 默认 P1,
+#     autoAnalyze=false → 仅 P0(FFprobe + 缩略图 + pHash)。实际 worker 在 M1-Sprint3
+#
+# 技术约束:
+#   - 分片大小 5 MB(multipart max-file-size 10 MB 留余量)
+#   - 每个分片先存到 MinIO `uploads/{uploadId}/{chunkIndex:04d}`
+#   - complete 时用 MinIO composeObject 合并到 `assets/{yyyy-MM}/{assetId}.{ext}`
+#   - 合并成功后删除 chunk 对象
+#   - libraryId 必填(F2 改造 8),folderId 可空
+#
+# 权限:所有上传端点都需 `asset:upload`
+###
+
+@baseUrl = http://localhost:8080
+@wsToken = replaceMeAfterSwitchWorkspace
+
+### ---------- 1. POST /api/v1/assets/upload · 分片上传 ----------
+# multipart/form-data
+# form fields:
+#   file         (binary)  required  分片字节
+#   chunkIndex   number    required  从 0 开始
+#   totalChunks  number    required
+#   uploadId     string    required  客户端生成,格式 UP-{yyyyMMdd}-{random}
+#   libraryId    number    required  F2 改造 8,无 libraryId 不允许上传
+#   folderId     number?   optional
+#   fileName     string?   optional  仅第一片需要,用于 complete 时兜底
+#   fileSize     number?   optional
+#   fileMd5      string?   optional
+#
+# Response:
+#   { "code": 0, "data": { "uploadId": "...", "chunkIndex": 0, "received": true } }
+# 失败:
+#   400001 libraryId 缺失 / 参数非法
+#   404003 library 不存在 / 不在当前租户
+#   500001 MinIO putObject 失败
+
+POST {{baseUrl}}/api/v1/assets/upload
+Authorization: Bearer {{wsToken}}
+Content-Type: multipart/form-data; boundary=----boundary
+
+------boundary
+Content-Disposition: form-data; name="file"; filename="chunk.bin"
+Content-Type: application/octet-stream
+
+<binary bytes>
+------boundary
+Content-Disposition: form-data; name="chunkIndex"
+
+0
+------boundary
+Content-Disposition: form-data; name="totalChunks"
+
+5
+------boundary
+Content-Disposition: form-data; name="uploadId"
+
+UP-2026-04-10-abc123
+------boundary
+Content-Disposition: form-data; name="libraryId"
+
+1
+------boundary--
+
+### ---------- 2. POST /api/v1/assets/upload/complete · 合并 + 入库 ----------
+# 所有分片上传完成后调用一次。
+#
+# Request (application/json):
+#   uploadId     string  required
+#   libraryId    number  required
+#   folderId     number? optional
+#   totalChunks  number  required
+#   fileName     string  required
+#   fileSize     number  required  总字节数
+#   fileMd5      string? optional  客户端预算,服务端暂不强校
+#   title        string? optional  默认取 fileName 去扩展名
+#   description  string? optional
+#   autoAnalyze  boolean optional  [DEPRECATED 2026-04-11 调整 4(M1-019)]
+#                                  服务端已忽略该字段,保留仅为兼容老前端调用。
+#                                  上传完成后一律只跑 P0(ffprobe + 缩略图 + pHash),
+#                                  P1/P2 需用户在详情面板手动触发:
+#                                  POST /api/v1/assets/{id}/ai-parse
+#                                  (见 asset-ai-parse.http)
+#
+# Response data (严格对齐 A2):
+#   {
+#     "assetId":        "AST-YYYY-MM-NNNNN",  业务编码
+#     "id":             1234,                  数据库主键
+#     "fileName":       "video.mp4",
+#     "fileSize":       125829120,
+#     "status":         "uploaded",
+#     "analyzeTaskId":  "AI-TASK-00567"        ai_parse_task 业务编码
+#   }
+#
+# 失败:
+#   400001 参数缺失 / chunkIndex 未全部到齐
+#   404003 library 不存在 / 不在当前租户
+#   404004 folderId 不属于该 library
+#   500001 MinIO compose 失败 / 入库失败(事务回滚)
+
+POST {{baseUrl}}/api/v1/assets/upload/complete
+Content-Type: application/json
+Authorization: Bearer {{wsToken}}
+
+{
+  "uploadId": "UP-2026-04-10-abc123",
+  "libraryId": 1,
+  "folderId": 1,
+  "totalChunks": 5,
+  "fileName": "video_云南旅居01.mp4",
+  "fileSize": 125829120,
+  "fileMd5": "d41d8cd98f00b204e9800998ecf8427e",
+  "title": "云南旅居 01",
+  "autoAnalyze": true
+}
+# ⚠️ autoAnalyze 字段 DEPRECATED(调整 4 / M1-019)· 服务端已忽略
+# 上传后一律只跑 P0,P1/P2 手动触发 POST /api/v1/assets/{id}/ai-parse
+
+### ---------- 3. POST /api/v1/capture/url-import · URL 导入(A1 兜底) ----------
+# 客户端粘贴抖音 / 小红书 / 视频号 URL 时调用。
+# M1-008 范围:
+#   - 校验租户 + library
+#   - 创建 asset 占位行:source_type='url' / source_url=URL /
+#     analysis_status='pending' / file_size=0 / title=URL domain
+#   - 入队 ai_parse_task,由 M1-Sprint3 的 capture worker(yt-dlp)
+#     拉取真实媒体文件并回填 storage_url / duration / resolution / file_size
+#
+# Request:
+#   url         string  required
+#   libraryId   number  required
+#   folderId    number? optional
+#   autoAnalyze boolean optional  [DEPRECATED 2026-04-11 调整 4(M1-019)]
+#                                 服务端已忽略;URL 导入占位素材同样默认 not_parsed,
+#                                 下载完成后由用户手动触发 P1/P2 解析
+#
+# Response data:
+#   {
+#     "assetId":       "AST-YYYY-MM-NNNNN",
+#     "id":            1234,
+#     "status":        "pending",       // 占位,等待 capture worker 下载
+#     "sourceUrl":     "https://v.douyin.com/...",
+#     "analyzeTaskId": "AI-TASK-00568"
+#   }
+#
+# 失败:
+#   400001 url 非法 / 参数缺失
+#   404003 library 不存在
+#   500003 yt-dlp 不可用(M1-Sprint3 检测,M1-008 暂不主动探测)
+
+POST {{baseUrl}}/api/v1/capture/url-import
+Content-Type: application/json
+Authorization: Bearer {{wsToken}}
+
+{
+  "url": "https://v.douyin.com/exampleXYZ",
+  "libraryId": 1,
+  "autoAnalyze": true
+}
+# ⚠️ autoAnalyze 字段 DEPRECATED(调整 4 / M1-019)· 服务端已忽略
+# URL 导入完成后同样只跑 P0,真实内容下载由 M1-Sprint3 capture worker 做,
+# P1/P2 深度解析需用户手动触发 POST /api/v1/assets/{id}/ai-parse
+
+
+###
+# ---------- 4. 浏览器插件调用示例(EXT-MVP E5 · 2026-04-11)----------
+# 插件(manifest v3)通过 popup 或 content script 跨源调用 url-import 端点。
+# 后端 CORS 白名单已加 `chrome-extension://*` pattern(CorsConfig.java)。
+#
+# 关键点:
+#   - Origin header 由 Chrome 自动填为 `chrome-extension://{extension-id}`,
+#     插件代码不能手动覆写;extension id 未装包前未知,故 CORS 用 wildcard
+#   - 鉴权走 `Authorization: Bearer <satoken>`,不走 cookie(跨源 cookie 受限)
+#   - Sa-Token 侧零改动:BearerTokenFilter 会自动把 Authorization Bearer 剥成 satoken header
+#   - allow-credentials=true,插件也可以选择走 `credentials: 'include'`
+#     (但不推荐,Sa-Token 没发跨源 Cookie)
+###
+
+### 4a · OPTIONS 预检(Chrome 会自动发,此处只是契约示例)
+OPTIONS {{baseUrl}}/api/v1/capture/url-import
+Origin: chrome-extension://abcdefghijklmnop
+Access-Control-Request-Method: POST
+Access-Control-Request-Headers: authorization,content-type
+
+# 预期 200 响应头:
+#   Access-Control-Allow-Origin: chrome-extension://abcdefghijklmnop
+#   Access-Control-Allow-Methods: GET, POST, PUT, DELETE, PATCH, OPTIONS
+#   Access-Control-Allow-Headers: authorization, content-type
+#   Access-Control-Allow-Credentials: true
+#   Access-Control-Max-Age: 3600
+
+### 4b · 插件 POST url-import(一键入库)
+POST {{baseUrl}}/api/v1/capture/url-import
+Origin: chrome-extension://abcdefghijklmnop
+Content-Type: application/json
+Authorization: Bearer {{wsToken}}
+
+{
+  "url": "https://v.douyin.com/example-from-plugin",
+  "libraryId": 1
+}
+
+# JavaScript fetch 端等价代码(放 popup.js / service-worker.ts):
+#
+#   const token = await chrome.storage.local.get('satoken');
+#   const res = await fetch('http://localhost:8080/api/v1/capture/url-import', {
+#     method: 'POST',
+#     headers: {
+#       'Content-Type': 'application/json',
+#       'Authorization': 'Bearer ' + token.satoken,
+#     },
+#     body: JSON.stringify({ url, libraryId: currentLibraryId }),
+#   });
+#
+# 注意:插件不要手动设 Origin 头(Chrome 会拦截并 throw);也不要用 `mode: 'no-cors'`
+# (会拿不到 response body)。保持默认 mode: 'cors' 即可。

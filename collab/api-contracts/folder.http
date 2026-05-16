@@ -1,0 +1,85 @@
+###
+# folder.http · 文件夹 CRUD + 树查询
+#
+# Status: stable
+# Owner: backend
+# Related TASK: TASK-M1-007(M1-Sprint2)
+# Last updated: 2026-04-10 (curl 全绿,含 tree assetCount 1)
+#
+# 背景:
+#   - folder 表挂在 library 下,有 parent_id 自引用 + path 物化路径
+#   - 前端 FolderTree 组件请求 /api/v1/folders/tree?libraryId=,后端
+#     返回扁平节点数组,前端自己组树(改 sprint2 线 92)
+#   - 权限:
+#     * 创建/更新/删除 folder 需 `library:manage`
+#     * 列表和树查询只需已 switch-workspace
+###
+
+@baseUrl = http://localhost:8080
+@wsToken = replaceMeAfterSwitchWorkspace
+
+### ---------- 1. POST /api/v1/folders · 新建文件夹 ----------
+# 权限:library:manage
+# Request:
+#   libraryId:  number  required
+#   parentId:   number? optional  (null = 顶层)
+#   name:       string  required  <= 200
+#
+# Response:FolderDTO
+#   FolderDTO:
+#     id:         number
+#     folderId:   string (FD-XXXXXXXX)
+#     libraryId:  number
+#     parentId:   number | null
+#     name:       string
+#     path:       string          例如 "/案例视频"(服务端维护)
+#     sortOrder:  number
+#     createdAt:  ISO8601
+POST {{baseUrl}}/api/v1/folders
+Content-Type: application/json
+Authorization: Bearer {{wsToken}}
+
+{
+  "libraryId": 1,
+  "parentId": null,
+  "name": "案例视频"
+}
+
+### ---------- 2. PUT /api/v1/folders/{id} · 更新(改名 / 移动 / 排序) ----------
+# 权限:library:manage
+# Request(全部 optional):
+#   name:      string?
+#   parentId:  number?  (移动到新父文件夹,null = 移到顶层)
+#   sortOrder: number?
+#
+# 注意:移动时后端重算 path
+PUT {{baseUrl}}/api/v1/folders/1
+Content-Type: application/json
+Authorization: Bearer {{wsToken}}
+
+{
+  "name": "案例视频(精选)",
+  "sortOrder": 10
+}
+
+### ---------- 3. DELETE /api/v1/folders/{id} · 软删 + 级联软删子文件夹 ----------
+# 权限:library:manage
+# 子文件夹递归 is_deleted=TRUE;下挂的 asset 只断开 folder_id(设为 null)
+# 而非跟着删。回收站在 M5 做。
+DELETE {{baseUrl}}/api/v1/folders/1
+Authorization: Bearer {{wsToken}}
+
+### ---------- 4. GET /api/v1/folders/tree?libraryId=1 · 当前素材库的文件夹树 ----------
+# Response data:FolderTreeNode[]  (扁平数组,前端自己组树)
+#   FolderTreeNode:
+#     id:         number
+#     folderId:   string
+#     parentId:   number | null
+#     name:       string
+#     path:       string
+#     sortOrder:  number
+#     assetCount: number     (只数未删除的 asset,含 asset_folder_rels 主 folder_id 命中 + 多对多)
+#
+# 按 path 升序返回,保证父节点先于子节点出现
+GET {{baseUrl}}/api/v1/folders/tree?libraryId=1
+Authorization: Bearer {{wsToken}}

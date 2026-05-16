@@ -1,0 +1,196 @@
+###
+# settings.http · 系统设置契约
+#
+# Status: stable
+# Owner: backend
+# Related TASK: TASK-M1-016
+# Last updated: 2026-04-11(brainstorming + 实装闭环 · curl 42/42)
+#
+# 说明:
+#   M1-Sprint4 TASK-M1-016「系统设置」BE 契约。对应原型图 P14 共 7 个子页,
+#   本 sprint 只做 3 个最重要的子页的 BE:
+#     1. 工作区设置  —— 复用已有 workspace 表 + 新增 settings JSONB 列
+#     2. 存储策略   —— 新建 storage_policy 表 + CRUD
+#     3. AI 模型   —— ⚠ M1-024 已在 fe 只读卡片落地,本 sprint BE 无端点
+#     4-7. 集成 Webhook / 安全审计 / 通知规则 / 订阅计费 —— 推迟 M5 优化
+#
+#   详见 `collab/plans/M1-Sprint4.md` TASK-M1-016 段。
+#
+# 返回格式:统一 Result<T> / PageResult<T>
+###
+
+@baseUrl = http://localhost:8080
+@token = <paste-token-from-auth-login>
+
+### -----------------------------------------------------------------------
+### 子页 1. 工作区设置(GET/PUT /api/v1/settings/workspace)
+### -----------------------------------------------------------------------
+### 1. GET /api/v1/settings/workspace · 读当前工作区的 settings
+# Auth: 需要 login + workspace 已切换(headers: Authorization: Bearer <token>)
+# 权限: 需要 `system:settings`(M1-016 brainstorming Q2 b · 复用 V2 seed 现有权限,零迁移)
+#       org_admin + ws_admin 通过,reviewer/creator/editor/operator/viewer 全部 403001
+#
+# Response data(API-003 修正:已废字段全部下线,以实装为准):
+#   workspaceId:   string                 "WS-XXXXX"
+#   name:          string
+#   description:   string | null
+#   type:          "personal" | "team"
+#   autoCleanup:
+#     enabled:          boolean          回收站自动清理开关
+#     retentionDays:    number           保留天数,默认 30
+#   updatedAt:     ISO8601
+#
+# ⚠ 已废弃字段(实装不返、PUT 传入会被静默丢弃):
+#   timezone / language / defaultAnalysisLevel / features.{enableAiAnalysis,enableUrlImport,enableDirectoryWatch}
+#   原因:M2 后区域语言改全局、AI 触发改手动、URL/目录导入永远开启,
+#         WorkspaceSettingsJson 已收敛到 autoCleanup + aiModel 两段。
+#         V11 种子里的旧 keys 仍存在仅为兼容老数据,不会被任何 service 读。
+#
+# 错误:
+#   401002 未登录
+#   403001 PERMISSION_DENIED(无 system:settings)
+#   403003 WORKSPACE_NOT_INITIALIZED(未 switch-workspace)
+#   404002 WORKSPACE_NOT_FOUND(F5 跨租户或已删除 · M1-016 brainstorming Q3 沿用现有 404002)
+GET {{baseUrl}}/api/v1/settings/workspace
+Authorization: Bearer {{token}}
+
+### 2. PUT /api/v1/settings/workspace · 更新工作区 settings
+# 权限: 需要 `workspace:manage`(M1-016 brainstorming Q2 b · 工作区元数据写入走 workspace:manage)
+#       org_admin + ws_admin 通过
+# Request: 同上 Response data(除 workspaceId / type / updatedAt 只读)
+#          API-003:timezone/language/defaultAnalysisLevel/features 已废,
+#          传入会被静默丢弃,不报 400(向后兼容旧客户端)
+#
+# 错误: 同上 + 400001 参数错误(Bean Validation · 字段缺失或类型错)
+PUT {{baseUrl}}/api/v1/settings/workspace
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "name": "主工作区",
+  "description": "团队主协作空间",
+  "autoCleanup": {
+    "enabled": true,
+    "retentionDays": 30
+  }
+}
+
+### -----------------------------------------------------------------------
+### 子页 2. 存储策略(CRUD /api/v1/settings/storage-policies)
+### -----------------------------------------------------------------------
+# 说明:存储策略定义「某 library 使用哪种后端存储」,M1 MVP 只支持 MinIO 一种,
+#      表结构预留 type 字段,M2+ 可扩展 COS/OSS/S3。
+#
+# V11 迁移新建 storage_policy 表:
+#   id              bigserial pk
+#   org_id          bigint fk → organization.id
+#   workspace_id    bigint fk → workspace.id(null = 组织级默认策略)
+#   name            varchar(100)
+#   type            varchar(20)  'minio'|'cos'|'oss'|'s3'(M1 只允许 'minio')
+#   config          jsonb        endpoint/bucket/region 等
+#   is_default      boolean
+#   created_at / updated_at / deleted_at
+
+### 3. GET /api/v1/settings/storage-policies · 列表(两层全返)
+# 权限: `system:settings`(M1-016 brainstorming Q2 b · 统一走 system:settings)
+# Query: 无
+# Scope: 返回 workspace_id IS NULL(org 级默认)+ workspace_id = 当前WS(ws 级覆盖)
+#        按 is_default DESC, created_at ASC 排序
+#        (M1-016 brainstorming Q5a a · 两层全返 + scope 字段 fe 区分 badge)
+# Response data:
+#   [{
+#     id: 1,
+#     workspaceId: null,                    // null = org 级,非 null = workspace 级覆盖
+#     scope: "org",                         // "org" | "workspace"(计算字段便于 fe 区分)
+#     name: "MinIO 默认",
+#     type: "minio",
+#     config: {
+#       endpoint: "http://118.xxx:9000",
+#       bucket: "reels",
+#       region: "us-east-1",
+#       accessKey: "mini****",              // 脱敏:前 4 位 + "****"(Q4 b1' write-only)
+#       secretKey: "***"                    // 固定 "***"(长度不泄漏)
+#     },
+#     isDefault: true,
+#     createdAt: ISO8601,
+#     updatedAt: ISO8601
+#   }]
+GET {{baseUrl}}/api/v1/settings/storage-policies
+Authorization: Bearer {{token}}
+
+### 4. POST /api/v1/settings/storage-policies · 新建策略
+# 权限: `system:settings`
+# Request:
+#   name:        string required(<=100)
+#   type:        "minio" required(M1 硬限制 · @Pattern 兜底,非 minio → 400001)
+#   config:      { endpoint, bucket, region?, accessKey?, secretKey? } required
+#                 accessKey / secretKey 明文接收,GET 响应脱敏
+#                 (M1-016 brainstorming Q4 b1' · 不做加密,M5 retro 补)
+#   workspaceId: long optional(null = org 级,非 null 必须 = 当前 WS)
+#   isDefault:   boolean optional default false
+#                 设 true 时 service 层自动翻转同 scope 其他行 false
+#                 (M1-016 brainstorming Q5b a · 单事务自动翻转)
+#
+# 错误:
+#   400001 参数错误(type 非 minio / 字段缺失 / endpoint 不是合法 URL)
+#   403001 PERMISSION_DENIED
+#   403002 WORKSPACE_NOT_ACCESSIBLE(workspaceId 指向别的 WS)
+#
+# 注:brainstorming Q3 撤回 400007 STORAGE_TYPE_UNSUPPORTED,改走 Bean Validation
+POST {{baseUrl}}/api/v1/settings/storage-policies
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "name": "MinIO 备用",
+  "type": "minio",
+  "config": {
+    "endpoint": "http://118.xxx:9000",
+    "bucket": "reels-backup",
+    "region": "us-east-1"
+  },
+  "isDefault": false
+}
+
+### 5. PUT /api/v1/settings/storage-policies/{id} · 更新(部分字段)
+# 权限: `system:settings`
+# Request: name / config / isDefault 都可选,只更新传入的字段
+#          workspaceId 不支持修改(scope 创建后不可改)
+#          isDefault true → service 层自动翻转同 scope 其他行
+#          isDefault false(取消唯一 default)→ 允许,返 200
+#          (M1-016 brainstorming Q5b a · 允许无 default · 真实存储仍 fallback yml)
+# 错误:
+#   400001 参数错误
+#   403001 PERMISSION_DENIED
+#   404006 STORAGE_POLICY_NOT_FOUND(跨租户 / 跨 WS 归并到 404)
+PUT {{baseUrl}}/api/v1/settings/storage-policies/1
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "name": "MinIO 默认 v2",
+  "config": {
+    "endpoint": "http://118.xxx:9000",
+    "bucket": "reels",
+    "region": "us-east-1"
+  }
+}
+
+### 6. DELETE /api/v1/settings/storage-policies/{id} · 软删
+# 权限: `system:settings`
+# 约束:is_default=true 的策略不允许删除(先改别的为 default)
+# 错误:
+#   400008 STORAGE_POLICY_IS_DEFAULT(不允许删除默认策略)
+#   404006 STORAGE_POLICY_NOT_FOUND(跨租户 / 跨 WS / 已软删 归并到 404)
+#   403001 PERMISSION_DENIED
+DELETE {{baseUrl}}/api/v1/settings/storage-policies/1
+Authorization: Bearer {{token}}
+
+### -----------------------------------------------------------------------
+### 子页 3. AI 模型(⚠ 本 sprint 无 BE 端点)
+### -----------------------------------------------------------------------
+# M1-024 已在 fe 落地「AI 模型」子页只读卡片(`src/views/settings/AiModelPanel.vue`),
+# 卡片数据全部 hard-coded:Whisper 本地 + 通义千问 VL qwen-vl-max。
+# 完整切换 UI + 6 个端点(/settings/speech-engine, /settings/vision-engine,
+# /settings/vision-prompts)全部推迟到 M3-015/M3-016。
+# 本契约**不定义** AI 模型相关端点。
